@@ -142,3 +142,11 @@ http://scripts.sil.org/OFL
 ```
 Copyright (c) 2014-2020 Adobe Systems Incorporated
 ```
+## OpenSSL 3.5.9
+
+The Dopame package includes the unmodified libssl and libcrypto shared libraries
+from Debian's libssl3t64 3.5.9-1~deb13u1 (amd64). Their packaging copyright
+notice is included as `openssl/copyright`. The Apache 2.0 license is included
+as [OPENSSL-LICENSE](OPENSSL-LICENSE). Upstream source is available from
+[OpenSSL](https://github.com/openssl/openssl/tree/openssl-3.5.9) and the package
+source from [Debian](https://tracker.debian.org/pkg/openssl).

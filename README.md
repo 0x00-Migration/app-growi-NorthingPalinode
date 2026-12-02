@@ -16,13 +16,13 @@ GROWI 是支持多人协同编辑的 Markdown 团队维基。此仓库将 GROWI 
 
 ## 服务
 
-- **随包携带** GROWI v8.0.13 及其 Linux x86_64 应用依赖。[构建脚本](scripts/stage-release.mjs)从公开的 GROWI 容器注册表下载固定应用层并校验 SHA-256。安装和启动无需 Docker。
+- **随包携带** GROWI v8.0.13 及其 Linux x86_64 应用依赖。随包附带 OpenSSL 3.5.9 共享库，供 Prisma 使用。[构建脚本](scripts/stage-release.mjs)从公开的 GROWI 容器注册表下载固定应用层并校验 SHA-256。安装和启动无需 Docker。
 - **现场安装** MongoDB 6.0 或以上并配置副本集，单节点即可。开发验证使用 MongoDB 8.0.16。默认 URI 为 `mongodb://127.0.0.1:27017/growi?replicaSet=rs0`，也可以在应用启动页填写实际 URI。URI 应包含数据库名称，副本集需有可写主节点。建议用空的验收数据库测试首次设置。
 - **通信** Dopame 为每个窗口提供私有 `3000.sock`。共享 GROWI 服务使用应用数据目录下的 `.runtime/growi.sock`。本次迁移关闭全文搜索，现场无需启动 Elasticsearch。
 
 ## 构建
 
-在 Linux x86_64 上准备 Bun 1.4.5、acdev 1.2.3、Git、GNU tar 和 util-linux。获取固定的 GROWI 应用层需要联网。
+在 Linux x86_64 上准备 Bun 1.4.5、acdev 1.2.3、Git、GNU tar、xz、binutils（`ar`）和 util-linux。构建联网获取并校验固定的 GROWI 应用层及 Debian OpenSSL 包。
 
 ~~~sh
 git submodule update --init --recursive

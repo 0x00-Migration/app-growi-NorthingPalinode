@@ -138,6 +138,7 @@ async function startOwner() {
 
     const env = {
       ...process.env,
+      LD_LIBRARY_PATH: [join(web, 'openssl'), process.env.LD_LIBRARY_PATH].filter(Boolean).join(':'),
       NODE_ENV: 'production',
       PORT: String(port),
       APP_SITE_URL: 'http://acde.local',

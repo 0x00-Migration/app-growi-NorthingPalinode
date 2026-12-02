@@ -1,6 +1,7 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { copyFile, mkdir, rename, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -11,7 +12,7 @@ const digest = '536b6f2d02ec30dc30ff95369b745a6a957f6d0ba35a287f4a2a97a112f8cbe8
 const assets = join(root, '.runtime-assets');
 const target = join(assets, 'growi-v8.0.13-linux-amd64.tar.gz');
 
-async function matches(path) {
+async function matches(path, expected) {
   const hash = createHash('sha256');
   try {
     for await (const data of createReadStream(path)) hash.update(data);
@@ -19,7 +20,7 @@ async function matches(path) {
     if (error.code === 'ENOENT') return false;
     throw error;
   }
-  return hash.digest('hex') === digest;
+  return hash.digest('hex') === expected;
 }
 
 async function download(path) {
@@ -39,18 +40,54 @@ async function download(path) {
 }
 
 await mkdir(assets, { recursive: true });
-if (!await matches(target)) {
+if (!await matches(target, digest)) {
   const temporary = target + '.partial-' + process.pid;
   try {
     const localArchive = process.env.GROWI_RELEASE_ARCHIVE;
     if (localArchive) await copyFile(localArchive, temporary);
     else await download(temporary);
-    if (!await matches(temporary)) throw new Error('GROWI release layer does not match the pinned SHA-256.');
+    if (!await matches(temporary, digest)) throw new Error('GROWI release layer does not match the pinned SHA-256.');
     await rename(temporary, target);
   } finally {
     await rm(temporary, { force: true });
   }
 }
+const opensslPackage = 'libssl3t64_3.5.9-1~deb13u1_amd64.deb';
+const opensslHash = 'ffefb9af363e0e4592251b2533eb06453c8e470f7772e40263c4b2129251a6d5';
+const dependency = join(root, 'node_modules', opensslPackage);
+const opensslDir = join(assets, 'openssl');
+if (!await matches(dependency, opensslHash)) {
+  const temporary = join(root, 'node_modules', opensslPackage + '.' + process.pid);
+  try {
+    const response = await fetch('https://deb.debian.org/debian/pool/main/o/openssl/' + opensslPackage, {
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!response.ok) throw new Error('OpenSSL dependency download failed: HTTP ' + response.status);
+    await writeFile(temporary, Buffer.from(await response.arrayBuffer()));
+    if (!await matches(temporary, opensslHash)) throw new Error('OpenSSL package does not match the pinned SHA-256.');
+    await rename(temporary, dependency);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+const extraction = await mkdtemp(join(root, 'node_modules', 'growi-openssl-'));
+try {
+  await mkdir(opensslDir, { recursive: true });
+  const payload = spawnSync('ar', ['p', dependency, 'data.tar.xz'], { maxBuffer: 8 * 1024 * 1024 });
+  if (payload.status !== 0) throw payload.error || new Error('Could not read the OpenSSL package.');
+  const files = [
+    './usr/lib/x86_64-linux-gnu/libssl.so.3',
+    './usr/lib/x86_64-linux-gnu/libcrypto.so.3',
+    './usr/share/doc/libssl3t64/copyright',
+  ];
+  const unpack = spawnSync('tar', ['-xJf', '-', '-C', extraction, ...files], { input: payload.stdout });
+  if (unpack.status !== 0) throw unpack.error || new Error('Could not extract OpenSSL.');
+  for (const path of files) await copyFile(join(extraction, path), join(opensslDir, path.split('/').pop()));
+  await copyFile(join(root, 'OPENSSL-LICENSE'), join(opensslDir, 'LICENSE'));
+} finally {
+  await rm(extraction, { force: true, recursive: true });
+}
+
 await copyFile(join(root, 'src', 'window.js'), join(assets, 'dopame-window.js'));
 await copyFile(join(root, 'src', 'unix-listen.cjs'), join(assets, 'unix-listen.cjs'));
 await copyFile(join(root, 'src', 'review.js'), join(assets, 'review.js'));
