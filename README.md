@@ -22,7 +22,7 @@ GROWI 是支持多人协同编辑的 Markdown 团队维基。此仓库将 GROWI 
 
 ## 构建
 
-在 Linux x86_64 上准备 Bun 1.4.5、acdev 0.1.3、Git、GNU tar 和 util-linux。获取固定的 GROWI 应用层需要联网。
+在 Linux x86_64 上准备 Bun 1.4.5、acdev 1.2.3、Git、GNU tar 和 util-linux。获取固定的 GROWI 应用层需要联网。
 
 ~~~sh
 git submodule update --init --recursive
@@ -49,7 +49,10 @@ acdev build
 ## 总管
 
 - **页面语义。** 为安装和登录表单、建页入口、Markdown 编辑器增加可读名称。数据库连接和检查结果有可读的状态信息。核心流程可按上面步骤复现，总管实跑待验。
-- **直接调用。** 当前验收工具链为 acdev 0.1.3。总管直接调用待官方接口版本验收。
+- **直接调用。** 包清单声明以下三项操作，通过当前 GROWI 账号执行。编辑操作要求当前窗口已打开目标页的协同编辑器。
+  - `create_wiki_page` 接收绝对页面路径和 Markdown。先调用创建父页，再调用创建子页。
+  - `append_to_collaborative_draft` 接收编辑中的页面路径和将要追加的 Markdown。内容进入实时草稿，用户可以继续编辑或保存。
+  - `attach_text_file_and_comment` 接收已有页面路径、文本文件名、文件内容和评论，返回附件 ID 和评论是否成功。
 
 ## AI 工具
 

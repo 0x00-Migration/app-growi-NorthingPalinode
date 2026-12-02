@@ -1,5 +1,6 @@
 import { open } from 'acde:open';
 import self from 'acde:window';
+import { registerWikiActions } from './actions.js';
 import { auditHeadings, checkAttachments, checkLinks } from './review.js';
 
 const openWiki = async () => {
@@ -53,3 +54,8 @@ function nameControls() {
 
 nameControls();
 new MutationObserver(nameControls).observe(document.body, { childList: true, subtree: true });
+
+import('acde:actions').then(
+  ({ actions }) => registerWikiActions(actions),
+  () => {}, // The base app still runs on older Dopame OS images.
+);

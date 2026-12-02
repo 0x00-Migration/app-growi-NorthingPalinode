@@ -54,4 +54,5 @@ if (!await matches(target)) {
 await copyFile(join(root, 'src', 'window.js'), join(assets, 'dopame-window.js'));
 await copyFile(join(root, 'src', 'unix-listen.cjs'), join(assets, 'unix-listen.cjs'));
 await copyFile(join(root, 'src', 'review.js'), join(assets, 'review.js'));
+await copyFile(join(root, 'src', 'actions.js'), join(assets, 'actions.js'));
 console.log('Verified GROWI v8.0.13 Linux x86_64 release.');

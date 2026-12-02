@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { openSync, closeSync } from 'node:fs';
+import { openSync, closeSync, existsSync } from 'node:fs';
 import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile, lstat } from 'node:fs/promises';
 import { createServer, request as connectHttp } from 'node:http';
 import { connect } from 'node:net';
@@ -12,10 +12,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const data = process.env.ACDE_APP_DATA;
 if (!data) throw new Error('GROWI requires the Dopame app data directory.');
-const web = fileURLToPath(new URL('../web/', import.meta.url));
 const version = '8.0.13';
 const port = Number(process.env.PORT || '3000');
 const archiveName = 'growi-v' + version + '-linux-amd64.tar.gz';
+const web = ['../../web/', '../web/']
+  .map(path => fileURLToPath(new URL(path, import.meta.url)))
+  .find(path => existsSync(join(path, archiveName)));
+if (!web) throw new Error('GROWI release assets are missing from the package.');
 const runtime = join(data, '.runtime');
 const platformSettings = join(data, 'mongodb.json');
 const release = join(runtime, version);
@@ -297,7 +300,7 @@ function proxy(req, res) {
     }
     let pending = Buffer.alloc(0);
     let injected = false;
-    const compatibility = Buffer.from('<script>performance.mark("navigationStart")</script>');
+    const compatibility = Buffer.from('<script>try{performance.mark("navigationStart")}catch{}</script>');
     const windowScript = '<script type="module" src="/dopame-window.js"></script>';
     const html = new Transform({
       transform(chunk, encoding, done) {

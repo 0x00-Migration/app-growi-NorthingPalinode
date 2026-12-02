@@ -11,5 +11,150 @@
   "size": [1180, 820],
   "public": ".runtime-assets",
   "capabilities": { "open": ["growi"] },
-  "backend": { "entry": "src/server.js", "port": 3000 }
+  "backend": { "entry": "src/server.js", "port": 3000 },
+  "actions": [
+    {
+      "name": "create_wiki_page",
+      "description": "Create a new GROWI Markdown page at the specified path. Create the parent before calling again for its child.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of the GROWI wiki page."
+          },
+          "markdown": {
+            "type": "string",
+            "maxLength": 50000
+          }
+        },
+        "required": [
+          "path",
+          "markdown"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "pageId": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pageId",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "toolRisk": "risky"
+      }
+    },
+    {
+      "name": "append_to_collaborative_draft",
+      "description": "Append Markdown to the live GROWI draft in the current editing window. Other windows editing the same page receive the changes. Does not publish.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of the GROWI wiki page."
+          },
+          "markdown": {
+            "type": "string",
+            "maxLength": 50000
+          }
+        },
+        "required": [
+          "path",
+          "markdown"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "appendedCharacters": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "appendedCharacters"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "toolRisk": "risky"
+      }
+    },
+    {
+      "name": "attach_text_file_and_comment",
+      "description": "Upload a .txt file from provided text to an existing GROWI page and add a page comment. Returns the attachment ID and whether the comment was posted.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of the GROWI wiki page."
+          },
+          "filename": {
+            "type": "string",
+            "maxLength": 105
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 50000
+          },
+          "comment": {
+            "type": "string",
+            "maxLength": 10000
+          }
+        },
+        "required": [
+          "path",
+          "filename",
+          "text",
+          "comment"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "attachmentId": {
+            "type": "string"
+          },
+          "commentId": {
+            "type": "string"
+          },
+          "commentPosted": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "attachmentId",
+          "commentPosted"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "toolRisk": "risky"
+      }
+    }
+  ]
 }
