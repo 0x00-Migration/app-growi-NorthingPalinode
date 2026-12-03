@@ -1,7 +1,7 @@
 import { open } from 'acde:open';
 import self from 'acde:window';
 import { registerWikiActions } from './actions.js';
-import { auditHeadings, checkAttachments, checkLinks } from './review.js';
+import { auditHeadings, checkAttachments, checkLinks, reviewPageTasks } from './review.js';
 
 const openWiki = async () => {
   try {
@@ -14,15 +14,30 @@ const openWiki = async () => {
   }
 };
 
+function openPageCreation() {
+  const toggle = document.querySelector('[data-testid="grw-page-create-button-dropend-toggle"]');
+  if (!toggle) return;
+  if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
+  const item = '[data-testid="grw-page-create-button-dropend-menu"] button.dropdown-item';
+  const openModal = remaining => {
+    const createByPath = document.querySelectorAll(item)[1];
+    if (createByPath) createByPath.click();
+    else if (remaining > 0) requestAnimationFrame(() => openModal(remaining - 1));
+  };
+  requestAnimationFrame(() => openModal(10));
+}
+
 self.setMenus([{
   id: 'wiki',
   label: 'Wiki',
   items: [
+    { id: 'create-by-path', label: 'Create page by path', onSelect: openPageCreation },
     { id: 'new-window', label: 'Open another GROWI window', onSelect: openWiki },
     { type: 'separator' },
     { id: 'check-links', label: 'Check internal links', onSelect: checkLinks },
     { id: 'audit-headings', label: 'Check heading structure', onSelect: auditHeadings },
     { id: 'attachment-checksum', label: 'Verify attachment checksum', onSelect: checkAttachments },
+    { id: 'page-tasks', label: 'Review page tasks', onSelect: reviewPageTasks },
   ],
 }]);
 
@@ -39,7 +54,15 @@ const names = {
   '#tiName': 'Name',
   '#tiEmail': 'Email',
   '#tiPassword': 'Password',
-  '.cm-content[contenteditable="true"]': 'Markdown editor',
+  '[data-testid="grw-page-create-button"] .btn-group > button': 'Create page',
+  '[data-testid="row-create-page-under-below"] input[type="text"]': 'New page path',
+  '[data-testid="btn-create-page-under-below"]': 'Create page at this path',
+  '[data-testid="page-editor"] .cm-content[contenteditable="true"]': 'Markdown editor',
+  '[data-testid="page-editor"] button[class*="btn-attachment-toggle"]': 'Attachment options',
+  '[data-testid="save-page-btn"]': 'Save wiki page',
+  '[data-testid="open-comment-editor-button"]': 'Add a comment',
+  '[data-testid="comment-submit-button"]': 'Post comment',
+  '.comment-form .cm-content[contenteditable="true"]': 'Comment text',
 };
 
 function nameControls() {
@@ -48,8 +71,14 @@ function nameControls() {
       if (!element.hasAttribute('aria-label')) element.setAttribute('aria-label', name);
     }
   }
-  const create = document.querySelector('[data-testid="grw-page-create-button"] .btn-group > button');
-  if (create && !create.hasAttribute('aria-label')) create.setAttribute('aria-label', 'Create page');
+  for (const icon of document.querySelectorAll('#grw-page-editor-mode-manager button .material-symbols-outlined, [data-testid="page-editor"] .dropzone button .material-symbols-outlined')) {
+    if (!icon.hasAttribute('aria-hidden')) icon.setAttribute('aria-hidden', 'true');
+  }
+  const pagePathForm = document.querySelector('[data-testid="row-create-page-under-below"]');
+  const createDialog = pagePathForm?.closest('[role="dialog"]');
+  if (createDialog && !createDialog.hasAttribute('aria-label')) {
+    createDialog.setAttribute('aria-label', 'Create a wiki page');
+  }
 }
 
 nameControls();

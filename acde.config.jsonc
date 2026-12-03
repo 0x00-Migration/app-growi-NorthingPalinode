@@ -9,7 +9,7 @@
   "multiple": true,
   "requests": ["open-wiki-page"],
   "size": [1180, 820],
-  "public": ".runtime-assets",
+  "public": "runtime-assets",
   "capabilities": { "open": ["growi"] },
   "backend": { "entry": "src/server.js", "port": 3000 },
   "actions": [

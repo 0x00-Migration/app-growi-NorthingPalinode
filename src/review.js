@@ -2,9 +2,11 @@ let active;
 
 function pageBody() {
   const editor = document.querySelector('[data-testid="page-editor-preview-body"] .wiki');
-  if (editor?.getBoundingClientRect().width) return editor;
-  return [...document.querySelectorAll('.wiki:not(.comment)')].find(node =>
-    !node.closest('aside,nav,[data-testid="grw-sidebar-contents"]') && node.getBoundingClientRect().width > 0);
+  const bodies = [editor, ...document.querySelectorAll('.wiki:not(.comment)')];
+  return bodies.find(node => node &&
+    !node.closest('aside,nav,[data-testid="grw-sidebar-contents"]') &&
+    node.getBoundingClientRect().width > 0 &&
+    (node.textContent.trim() || node.querySelector('img,table,input')));
 }
 
 function showReview(title) {
@@ -34,7 +36,19 @@ function showReview(title) {
   document.body.append(dialog);
   dialog.showModal();
   active = { dialog, abort };
-  return { summary, items, signal: abort.signal };
+  return { summary, items, dialog, signal: abort.signal };
+}
+
+async function openPageReview(title) {
+  const review = showReview(title);
+  review.summary.textContent = 'Waiting for the wiki page…';
+  for (let attempt = 0; attempt < 25 && !review.signal.aborted; attempt++) {
+    const body = pageBody();
+    if (body) return { ...review, body };
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  if (!review.signal.aborted) review.summary.textContent = 'Open a wiki page with rendered content.';
+  return review;
 }
 
 function list(items, text) {
@@ -43,13 +57,9 @@ function list(items, text) {
   items.append(item);
 }
 
-export function auditHeadings() {
-  const body = pageBody();
-  const { summary, items } = showReview('Heading structure');
-  if (!body) {
-    summary.textContent = 'Open a wiki page first.';
-    return;
-  }
+export async function auditHeadings() {
+  const { body, summary, items } = await openPageReview('Heading structure');
+  if (!body) return;
   const headings = [...body.querySelectorAll('h1,h2,h3,h4,h5,h6')];
   let previous = 0;
   let issues = 0;
@@ -69,13 +79,46 @@ export function auditHeadings() {
   summary.textContent = headings.length + ' headings checked. ' + issues + ' skipped levels.';
 }
 
-export async function checkLinks() {
-  const body = pageBody();
-  const { summary, items, signal } = showReview('Internal link check');
-  if (!body) {
-    summary.textContent = 'Open a wiki page first.';
+export async function reviewPageTasks() {
+  const { body, summary, items, dialog } = await openPageReview('Page task overview');
+  if (!body) return;
+
+  const tasks = [...body.querySelectorAll('li input[type="checkbox"]')].filter(input =>
+    !input.closest('pre,code') && input.closest('li'));
+  if (!tasks.length) {
+    summary.textContent = 'This page has no Markdown tasks.';
     return;
   }
+
+  const pending = tasks.filter(input => !input.checked);
+  summary.textContent = pending.length + ' open, ' + (tasks.length - pending.length) +
+    ' completed, ' + tasks.length + ' total.';
+  for (const [index, task] of pending.entries()) {
+    const row = task.closest('li');
+    const copy = row.cloneNode(true);
+    for (const nested of copy.querySelectorAll('input,ul,ol,button,[aria-hidden="true"]')) nested.remove();
+    const title = copy.textContent.trim().replace(/\s+/g, ' ') || 'Untitled task';
+    const item = document.createElement('li');
+    const jump = document.createElement('button');
+    jump.type = 'button';
+    jump.className = 'btn btn-link text-start';
+    jump.textContent = title;
+    jump.setAttribute('aria-label', 'Open task ' + (index + 1) + ': ' + title);
+    jump.addEventListener('click', () => {
+      dialog.close();
+      if (!row.isConnected) return;
+      if (!row.hasAttribute('tabindex')) row.tabIndex = -1;
+      row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: 'center' });
+    });
+    item.append(jump);
+    items.append(item);
+  }
+}
+
+export async function checkLinks() {
+  const { body, summary, items, signal } = await openPageReview('Internal link check');
+  if (!body) return;
   const paths = new Set();
   for (const link of body.querySelectorAll('a[href]')) {
     const href = link.getAttribute('href');
@@ -119,11 +162,11 @@ export async function checkLinks() {
     inconclusive + ' could not be verified.';
 }
 
-export function checkAttachments() {
-  const body = pageBody();
-  const { summary, items, signal } = showReview('Attachment checksum');
+export async function checkAttachments() {
+  const { body, summary, items, signal } = await openPageReview('Attachment checksum');
+  if (!body) return;
   const attachments = new Map();
-  for (const link of body?.querySelectorAll('a[href^="/attachment/"]') || []) {
+  for (const link of body.querySelectorAll('a[href^="/attachment/"]')) {
     const match = link.getAttribute('href').match(/^\/attachment\/([a-f0-9]{24})$/);
     if (match) attachments.set(match[1], link.textContent.trim() || match[1]);
   }

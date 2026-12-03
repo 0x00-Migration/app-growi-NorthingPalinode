@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const digest = '536b6f2d02ec30dc30ff95369b745a6a957f6d0ba35a287f4a2a97a112f8cbe8';
-const assets = join(root, '.runtime-assets');
+const assets = join(root, 'runtime-assets');
 const target = join(assets, 'growi-v8.0.13-linux-amd64.tar.gz');
 
 async function matches(path, expected) {

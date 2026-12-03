@@ -24,6 +24,10 @@ const platformSettings = join(data, 'mongodb.json');
 const release = join(runtime, version);
 const hintToken = randomBytes(24).toString('hex');
 const defaultMongo = 'mongodb://127.0.0.1:27017/growi?replicaSet=rs0';
+const needsDatabase = {
+  phase: 'database',
+  detail: 'Start the MongoDB replica set installed for GROWI. Use Retry startup for the standard local address, or enter the URI for a different server or database.',
+};
 let child;
 let bootState = { phase: 'starting', detail: 'Preparing GROWI…' };
 
@@ -106,6 +110,19 @@ async function applyBunCompatibility() {
   await rename(temporary, path);
 }
 
+function localMongoAvailable() {
+  return new Promise(resolve => {
+    const client = connect({ host: '127.0.0.1', port: 27017 });
+    const finish = available => {
+      client.destroy();
+      resolve(available);
+    };
+    client.setTimeout(1200, () => finish(false));
+    client.once('error', () => finish(false));
+    client.once('connect', () => finish(true));
+  });
+}
+
 async function startOwner() {
   const lockFd = openSync(join(runtime, 'owner.lock'), 'a', 0o600);
   try {
@@ -113,24 +130,25 @@ async function startOwner() {
     if (lock.status === 1) return;
     if (lock.status !== 0) throw lock.error || new Error('Could not lock the GROWI runtime.');
     await rm(socket, { force: true });
-    bootState = { phase: 'starting', detail: 'Preparing GROWI…' };
+    const uri = await readMongo();
+    if (uri === defaultMongo && !await localMongoAvailable()) {
+      bootState = needsDatabase;
+      return;
+    }
+    bootState = { phase: 'starting', detail: 'Preparing GROWI… The first launch extracts the bundled wiki.' };
     await stage();
     await applyBunCompatibility();
     const app = join(release, 'apps/app');
     const appRequire = createRequire(join(app, 'package.json'));
     const mongoose = appRequire('mongoose');
     let probe;
-    const uri = await readMongo();
     try {
       probe = mongoose.createConnection(uri, { serverSelectionTimeoutMS: 3500 });
       await probe.asPromise();
       const topology = await probe.db.admin().command({ hello: 1 });
       if (!topology.setName || !topology.isWritablePrimary) throw new Error('MongoDB replica set has no primary.');
     } catch {
-      bootState = {
-        phase: 'database',
-        detail: 'Connect the MongoDB installed for this application. Check that the replica set has a primary and that the URI names the database.',
-      };
+      bootState = needsDatabase;
       return;
     } finally {
       if (probe) await probe.close().catch(() => {});
@@ -204,7 +222,8 @@ button:focus-visible,input:focus-visible{outline:3px solid #3a70c8;outline-offse
 <h1>GROWI</h1><p id="status" role="status" aria-live="polite">Preparing GROWI…</p>
 <form id="settings" hidden>
 <label for="uri">MongoDB connection URI</label>
-<input id="uri" type="password" autocomplete="off" required placeholder="${defaultMongo}">
+<input id="uri" type="password" autocomplete="off" required placeholder="${defaultMongo}" aria-describedby="mongo-hint">
+<p id="mongo-hint">Local default: <code>${defaultMongo}</code>. The URI must include a database name.</p>
 <button type="submit">Connect to MongoDB</button>
 </form>
 <button id="retry" type="button" hidden>Retry startup</button>
@@ -214,7 +233,11 @@ const settings = document.getElementById('settings');
 const retry = document.getElementById('retry');
 let busy = false;
 async function refresh() {
-  if (busy) return;
+  if (busy) {
+    setTimeout(refresh, 1200);
+    return;
+  }
+  let navigating = false;
   try {
     const reply = await fetch('/__dopame/status', {cache:'no-store'});
     const state = await reply.json();
@@ -222,6 +245,7 @@ async function refresh() {
       const destination = new URL(location.href);
       destination.searchParams.set('dopame-ready', String(Date.now()));
       location.replace(destination.toString());
+      navigating = true;
       return;
     }
     status.textContent = state.detail;
@@ -229,6 +253,8 @@ async function refresh() {
     retry.hidden = state.phase === 'starting';
   } catch {
     status.textContent = 'Waiting for the Dopame backend…';
+  } finally {
+    if (!navigating) setTimeout(refresh, 1200);
   }
 }
 async function configure(event) {
@@ -252,7 +278,6 @@ async function configure(event) {
 settings.addEventListener('submit', configure);
 retry.addEventListener('click', configure);
 refresh();
-setInterval(refresh, 1200);
 </script></body></html>`;
 }
 
