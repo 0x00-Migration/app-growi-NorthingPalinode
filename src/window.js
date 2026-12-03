@@ -1,30 +1,53 @@
 import { open } from 'acde:open';
 import self from 'acde:window';
 import { registerWikiActions } from './actions.js';
+import { exportMarkdown, importMarkdown } from './markdown.js';
 import { auditHeadings, checkAttachments, checkLinks, reviewPageTasks } from './review.js';
 
-const openWiki = async () => {
-  try {
-    await open('growi', { kind: 'open-wiki-page', path: location.pathname + location.hash }, { newWindow: true });
-  } catch (error) {
-    const status = document.createElement('p');
-    status.setAttribute('role', 'alert');
-    status.textContent = 'Unable to open another window: ' + error.message;
+const pageCreationLabels = new Set([
+  'Open new page create modal',
+  '新規ページ作成モーダルを表示',
+  '새 페이지 생성 모달 열기',
+  '打开新页面创建模式',
+  'Modale de création de page',
+]);
+
+function showStatus(message) {
+  let status = document.getElementById('dopame-wiki-status');
+  if (!status) {
+    status = document.createElement('p');
+    status.id = 'dopame-wiki-status';
+    status.className = 'alert alert-warning py-2 m-2';
+    status.setAttribute('role', 'status');
     document.body.prepend(status);
   }
-};
+  status.textContent = message;
+}
 
-function openPageCreation() {
+function openWiki(path = location.pathname + location.hash) {
+  return open('growi', { kind: 'open-wiki-page', path }, { newWindow: true });
+}
+
+function openAnotherWindow() {
+  return openWiki().catch(() => showStatus('Could not open another GROWI window.'));
+}
+
+async function openPageCreation() {
   const toggle = document.querySelector('[data-testid="grw-page-create-button-dropend-toggle"]');
-  if (!toggle) return;
-  if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
-  const item = '[data-testid="grw-page-create-button-dropend-menu"] button.dropdown-item';
-  const openModal = remaining => {
-    const createByPath = document.querySelectorAll(item)[1];
-    if (createByPath) createByPath.click();
-    else if (remaining > 0) requestAnimationFrame(() => openModal(remaining - 1));
-  };
-  requestAnimationFrame(() => openModal(10));
+  if (toggle && toggle.getClientRects().length) {
+    if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
+    const selector = '[data-testid="grw-page-create-button-dropend-menu"] button.dropdown-item';
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const createByPath = [...document.querySelectorAll(selector)]
+        .find(item => pageCreationLabels.has(item.textContent.trim()));
+      if (createByPath) {
+        createByPath.click();
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
+  showStatus('Sign in and open the wiki sidebar to create a page by path.');
 }
 
 self.setMenus([{
@@ -32,12 +55,22 @@ self.setMenus([{
   label: 'Wiki',
   items: [
     { id: 'create-by-path', label: 'Create page by path', onSelect: openPageCreation },
-    { id: 'new-window', label: 'Open another GROWI window', onSelect: openWiki },
+    { id: 'new-window', label: 'Open another GROWI window', onSelect: openAnotherWindow },
+    { id: 'database', label: 'Database connection…', onSelect: () => {
+      if (document.querySelector('[data-testid="page-editor"] .cm-content')?.getClientRects().length) {
+        showStatus('Save your edits and return to View before opening database settings.');
+        return;
+      }
+      location.assign('/__dopame/database');
+    } },
     { type: 'separator' },
     { id: 'check-links', label: 'Check internal links', onSelect: checkLinks },
     { id: 'audit-headings', label: 'Check heading structure', onSelect: auditHeadings },
     { id: 'attachment-checksum', label: 'Verify attachment checksum', onSelect: checkAttachments },
     { id: 'page-tasks', label: 'Review page tasks', onSelect: reviewPageTasks },
+    { type: 'separator' },
+    { id: 'export-markdown', label: 'Export page as Markdown', onSelect: exportMarkdown },
+    { id: 'import-markdown', label: 'Import Markdown as a page', onSelect: importMarkdown },
   ],
 }]);
 
@@ -62,6 +95,10 @@ const names = {
   '[data-testid="save-page-btn"]': 'Save wiki page',
   '[data-testid="open-comment-editor-button"]': 'Add a comment',
   '[data-testid="comment-submit-button"]': 'Post comment',
+  '[data-testid="personal-dropdown-button"]': 'Open user menu',
+  '[data-testid="logout-button"]': 'Sign out',
+  'a.attachment-download': 'Download attachment',
+  'button.attachment-delete': 'Remove attachment',
   '.comment-form .cm-content[contenteditable="true"]': 'Comment text',
 };
 
@@ -74,17 +111,54 @@ function nameControls() {
   for (const icon of document.querySelectorAll('#grw-page-editor-mode-manager button .material-symbols-outlined, [data-testid="page-editor"] .dropzone button .material-symbols-outlined')) {
     if (!icon.hasAttribute('aria-hidden')) icon.setAttribute('aria-hidden', 'true');
   }
+  for (const toggle of document.querySelectorAll('[data-testid="grw-pagetree-item-container"] button.btn-triangle')) {
+    const page = toggle.closest('[data-testid="grw-pagetree-item-container"]').querySelector('a[href]');
+    const title = page?.textContent.trim();
+    if (!toggle.hasAttribute('aria-label')) toggle.setAttribute('aria-label', title ? 'Toggle child pages for ' + title : 'Toggle child pages');
+  }
   const pagePathForm = document.querySelector('[data-testid="row-create-page-under-below"]');
   const createDialog = pagePathForm?.closest('[role="dialog"]');
   if (createDialog && !createDialog.hasAttribute('aria-label')) {
     createDialog.setAttribute('aria-label', 'Create a wiki page');
   }
+  const modes = document.getElementById('grw-page-editor-mode-manager');
+  const wikiBody = document.querySelector('.wiki:not(.comment)');
+  let openButton = document.getElementById('dopame-open-wiki-window');
+  if (!modes && !wikiBody) {
+    openButton?.remove();
+    return;
+  }
+  if (!openButton) {
+    openButton = document.createElement('button');
+    openButton.id = 'dopame-open-wiki-window';
+    openButton.type = 'button';
+    openButton.className = 'btn btn-sm btn-outline-secondary ms-2 flex-shrink-0';
+    openButton.textContent = 'Open new window';
+    openButton.addEventListener('click', openAnotherWindow);
+  }
+  if (wikiBody) {
+    openButton.style.display = 'block';
+    openButton.style.width = 'fit-content';
+    openButton.style.marginBlockEnd = '.5rem';
+    if (openButton.nextElementSibling !== wikiBody) wikiBody.before(openButton);
+  } else if (openButton.previousElementSibling !== modes) {
+    openButton.removeAttribute('style');
+    modes.after(openButton);
+  }
 }
 
 nameControls();
-new MutationObserver(nameControls).observe(document.body, { childList: true, subtree: true });
+let framePending = false;
+new MutationObserver(records => {
+  if (framePending || records.every(record => record.target.nodeType === 1 && record.target.closest('.cm-content'))) return;
+  framePending = true;
+  requestAnimationFrame(() => {
+    framePending = false;
+    nameControls();
+  });
+}).observe(document.body, { childList: true, subtree: true });
 
 import('acde:actions').then(
-  ({ actions }) => registerWikiActions(actions),
+  ({ actions }) => registerWikiActions(actions, openWiki, showStatus),
   () => {}, // The base app still runs on older Dopame OS images.
 );

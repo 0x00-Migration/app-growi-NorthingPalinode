@@ -1,3 +1,5 @@
+import { getCurrentWikiPage, getPageAttachments } from './actions.js';
+
 let active;
 
 function pageBody() {
@@ -57,63 +59,120 @@ function list(items, text) {
   items.append(item);
 }
 
+function cleanLabel(node, extra = '') {
+  const copy = node.cloneNode(true);
+  const decorations = 'button,[aria-hidden="true"],.material-symbols-outlined,.header-link';
+  for (const decoration of copy.querySelectorAll(decorations + extra)) decoration.remove();
+  return copy.textContent.trim().replace(/\s+/g, ' ');
+}
+
+function reviewButton(text) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn btn-outline-secondary btn-sm m-1';
+  button.textContent = text;
+  return button;
+}
+
+function addCopy(items, label, value) {
+  const button = reviewButton(label);
+  const status = document.createElement('span');
+  status.setAttribute('role', 'status');
+  button.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      status.textContent = 'Copied.';
+    } catch {
+      status.textContent = 'Clipboard access is unavailable.';
+    }
+  });
+  items.before(button, status);
+}
+
+function addJump(items, dialog, text, target) {
+  const item = document.createElement('li');
+  const jump = reviewButton(text);
+  jump.addEventListener('click', () => {
+    dialog.close();
+    if (!target.isConnected) return;
+    if (!target.hasAttribute('tabindex')) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'center' });
+  });
+  item.append(jump);
+  items.append(item);
+}
+
 export async function auditHeadings() {
-  const { body, summary, items } = await openPageReview('Heading structure');
+  const { body, summary, items, dialog } = await openPageReview('Heading structure');
   if (!body) return;
   const headings = [...body.querySelectorAll('h1,h2,h3,h4,h5,h6')];
+  if (!headings.length) {
+    summary.textContent = 'This page has no Markdown headings.';
+    return;
+  }
+  const titles = new Set();
+  const outline = [];
   let previous = 0;
+  let topLevel = 0;
   let issues = 0;
   for (const heading of headings) {
     const level = Number(heading.tagName[1]);
-    if (level > previous + 1) {
-      const label = heading.cloneNode(true);
-      for (const decoration of label.querySelectorAll('button,[aria-hidden="true"],.material-symbols-outlined,.header-link')) {
-        decoration.remove();
-      }
-      const title = label.textContent.trim().replace(/^#+\s*/, '');
-      list(items, 'H' + level + ' “' + title + '” skips H' + (previous + 1) + '.');
-      issues++;
-    }
+    const title = cleanLabel(heading).replace(/^#+\s*/, '') || 'Untitled heading';
+    const problems = [];
+    if (level > previous + 1) problems.push('skips H' + (previous + 1));
+    if (level === 1 && ++topLevel > 1) problems.push('additional H1');
+    if (titles.has(title.toLocaleLowerCase())) problems.push('repeated heading');
+    titles.add(title.toLocaleLowerCase());
+    issues += problems.length;
+    addJump(items, dialog, 'H' + level + ' ' + title + (problems.length ? ' (' + problems.join(', ') + ')' : ''), heading);
+    const escapedTitle = title.replace(/[\\\[\]]/g, '\\$&');
+    const entry = heading.id ? '[' + escapedTitle + '](#' + encodeURIComponent(heading.id) + ')' : escapedTitle;
+    outline.push('  '.repeat(level - 1) + '- ' + entry);
     previous = level;
   }
-  summary.textContent = headings.length + ' headings checked. ' + issues + ' skipped levels.';
+  summary.textContent = headings.length + ' headings checked. ' + issues + ' structure issues.';
+  addCopy(items, 'Copy Markdown outline', outline.join('\n'));
 }
 
 export async function reviewPageTasks() {
   const { body, summary, items, dialog } = await openPageReview('Page task overview');
   if (!body) return;
 
-  const tasks = [...body.querySelectorAll('li input[type="checkbox"]')].filter(input =>
-    !input.closest('pre,code') && input.closest('li'));
+  const tasks = [...body.querySelectorAll('li input[type="checkbox"]')]
+    .filter(input => !input.closest('pre,code'))
+    .map(input => {
+      const row = input.closest('li');
+      return { row, done: input.checked, title: cleanLabel(row, ',input,ul,ol') || 'Untitled task' };
+    });
   if (!tasks.length) {
     summary.textContent = 'This page has no Markdown tasks.';
     return;
   }
 
-  const pending = tasks.filter(input => !input.checked);
-  summary.textContent = pending.length + ' open, ' + (tasks.length - pending.length) +
-    ' completed, ' + tasks.length + ' total.';
-  for (const [index, task] of pending.entries()) {
-    const row = task.closest('li');
-    const copy = row.cloneNode(true);
-    for (const nested of copy.querySelectorAll('input,ul,ol,button,[aria-hidden="true"]')) nested.remove();
-    const title = copy.textContent.trim().replace(/\s+/g, ' ') || 'Untitled task';
-    const item = document.createElement('li');
-    const jump = document.createElement('button');
-    jump.type = 'button';
-    jump.className = 'btn btn-link text-start';
-    jump.textContent = title;
-    jump.setAttribute('aria-label', 'Open task ' + (index + 1) + ': ' + title);
-    jump.addEventListener('click', () => {
-      dialog.close();
-      if (!row.isConnected) return;
-      if (!row.hasAttribute('tabindex')) row.tabIndex = -1;
-      row.focus({ preventScroll: true });
-      row.scrollIntoView({ block: 'center' });
-    });
-    item.append(jump);
-    items.append(item);
+  const pending = tasks.filter(task => !task.done);
+  const filter = document.createElement('label');
+  filter.className = 'mb-2';
+  const onlyOpen = document.createElement('input');
+  onlyOpen.type = 'checkbox';
+  onlyOpen.className = 'me-2';
+  onlyOpen.checked = pending.length > 0;
+  filter.append(onlyOpen, 'Show only open tasks');
+  items.before(filter);
+  if (pending.length) {
+    addCopy(items, 'Copy open tasks as Markdown', pending.map(task => '- [ ] ' + task.title).join('\n'));
   }
+  const render = () => {
+    items.replaceChildren();
+    summary.textContent = pending.length + ' open, ' + (tasks.length - pending.length) +
+      ' completed, ' + tasks.length + ' total.' + (pending.length ? '' : ' All tasks are complete.');
+    for (const task of onlyOpen.checked ? pending : tasks) {
+      const prefix = task.done ? 'Completed task: ' : 'Open task: ';
+      addJump(items, dialog, prefix + task.title, task.row);
+    }
+  };
+  onlyOpen.addEventListener('change', render);
+  render();
 }
 
 export async function checkLinks() {
@@ -127,7 +186,10 @@ export async function checkLinks() {
     try { url = new URL(href, location.href); } catch { continue; }
     if (url.origin !== location.origin ||
         /^\/(?:_|(?:attachment|download|static|images|admin|me|login|installer|share|trash|tags)(?:\/|$))/.test(url.pathname)) continue;
-    try { paths.add(decodeURIComponent(url.pathname)); } catch { continue; }
+    try {
+      const path = decodeURIComponent(url.pathname).replace(/\/+$/, '') || '/';
+      if (!path.startsWith('//') && !path.includes('\\')) paths.add(path);
+    } catch { continue; }
   }
   const selected = [...paths].slice(0, 30);
   if (!selected.length) {
@@ -150,7 +212,15 @@ export async function checkLinks() {
     } catch {
       if (signal.aborted) return;
     }
-    if (status === true) available++;
+    if (status === true) {
+      available++;
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = path.split('/').map(encodeURIComponent).join('/');
+      link.textContent = path;
+      item.append(link);
+      items.append(item);
+    }
     else if (status === false) list(items, path + ' — Missing or inaccessible');
     else {
       inconclusive++;
@@ -163,15 +233,27 @@ export async function checkLinks() {
 }
 
 export async function checkAttachments() {
-  const { body, summary, items, signal } = await openPageReview('Attachment checksum');
-  if (!body) return;
+  const { summary, items, signal } = showReview('Attachment checksum');
+  summary.textContent = 'Loading page attachments…';
   const attachments = new Map();
-  for (const link of body.querySelectorAll('a[href^="/attachment/"]')) {
+  for (const link of pageBody()?.querySelectorAll('a[href^="/attachment/"]') || []) {
     const match = link.getAttribute('href').match(/^\/attachment\/([a-f0-9]{24})$/);
     if (match) attachments.set(match[1], link.textContent.trim() || match[1]);
   }
+  let loaded = false;
+  try {
+    const page = await getCurrentWikiPage(signal);
+    if (page) {
+      for (const { id, name } of await getPageAttachments(page._id, signal)) {
+        attachments.set(id, name);
+      }
+      loaded = true;
+    }
+  } catch {
+    if (signal.aborted) return;
+  }
   if (!attachments.size) {
-    summary.textContent = 'Insert an attachment link in the page before checking its checksum.';
+    summary.textContent = loaded ? 'This page has no attachments.' : 'Open a saved page you can access to list its attachments.';
     return;
   }
 

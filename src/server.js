@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { openSync, closeSync, existsSync } from 'node:fs';
-import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile, lstat } from 'node:fs/promises';
+import { openSync, closeSync, existsSync, unlinkSync } from 'node:fs';
+import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile, lstat, readdir } from 'node:fs/promises';
 import { createServer, request as connectHttp } from 'node:http';
 import { connect } from 'node:net';
 import { createRequire } from 'node:module';
@@ -15,19 +15,20 @@ if (!data) throw new Error('GROWI requires the Dopame app data directory.');
 const version = '8.0.13';
 const port = Number(process.env.PORT || '3000');
 const archiveName = 'growi-v' + version + '-linux-amd64.tar.gz';
-const web = ['../../web/', '../web/']
-  .map(path => fileURLToPath(new URL(path, import.meta.url)))
-  .find(path => existsSync(join(path, archiveName)));
-if (!web) throw new Error('GROWI release assets are missing from the package.');
+const assets = fileURLToPath(new URL('../runtime-assets/', import.meta.url));
+if (!existsSync(join(assets, archiveName))) throw new Error('GROWI release assets are missing from the backend package.');
 const runtime = join(data, '.runtime');
 const platformSettings = join(data, 'mongodb.json');
+const activeSettings = join(runtime, 'active-mongodb.json');
 const release = join(runtime, version);
 const hintToken = randomBytes(24).toString('hex');
-const defaultMongo = 'mongodb://127.0.0.1:27017/growi?replicaSet=rs0';
-const needsDatabase = {
-  phase: 'database',
-  detail: 'Start the MongoDB replica set installed for GROWI. Use Retry startup for the standard local address, or enter the URI for a different server or database.',
-};
+const localMongoSocket = '/tmp/mongodb-27017.sock';
+const defaultMongo = 'mongodb://127.0.0.1:27017/growi';
+const settingsPath = '/__dopame/database';
+const takeoverWaitMs = 8000;
+let sawReady = false;
+let configuring = false;
+let ownsRuntime = false;
 let child;
 let bootState = { phase: 'starting', detail: 'Preparing GROWI…' };
 
@@ -48,13 +49,20 @@ function run(program, args, options) {
 }
 
 async function readMongo() {
+  if (sawReady) {
+    try {
+      return mongoUrl(JSON.parse(await readFile(activeSettings, 'utf8')).uri);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
   const configured = process.env.GROWI_MONGO_URI;
   if (configured) return mongoUrl(configured);
   try {
     return mongoUrl(JSON.parse(await readFile(platformSettings, 'utf8')).uri);
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    return defaultMongo;
+    return null;
   }
 }
 
@@ -62,10 +70,25 @@ function mongoUrl(value) {
   if (typeof value !== 'string' || value.length > 4000) throw new Error('Enter a valid MongoDB URI.');
   let parsed;
   try { parsed = new URL(value); } catch { throw new Error('Enter a valid MongoDB URI.'); }
-  if (!['mongodb:', 'mongodb+srv:'].includes(parsed.protocol) || !parsed.host || !parsed.pathname || parsed.pathname === '/') {
-    throw new Error('Enter a MongoDB URI with a database name.');
+  if (!['mongodb:', 'mongodb+srv:'].includes(parsed.protocol) || !parsed.host || parsed.hash) {
+    throw new Error('Enter a valid MongoDB URI.');
   }
-  return value;
+  if (!parsed.pathname || parsed.pathname === '/') parsed.pathname = '/growi';
+  if (parsed.hostname.toLowerCase().startsWith('%2f')) {
+    const options = [...parsed.searchParams.keys()].map(key => key.toLowerCase());
+    if (!options.includes('directconnection')) parsed.searchParams.set('directConnection', 'true');
+  }
+  return parsed.href;
+}
+
+async function saveMongoSettings(path, uri) {
+  const temporary = path + '.' + process.pid + '.tmp';
+  try {
+    await writeFile(temporary, JSON.stringify({ uri }), { mode: 0o600 });
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }
 
 async function stage() {
@@ -78,7 +101,7 @@ async function stage() {
   const temporary = await mkdtemp(join(runtime, 'extract-'));
   try {
     await run('tar', [
-      '-xzf', join(web, archiveName), '-C', temporary,
+      '-xzf', join(assets, archiveName), '-C', temporary,
       '--strip-components=2', '--no-same-owner', '--no-same-permissions', 'opt/growi',
     ]);
     await lstat(join(temporary, 'apps/app/dist/server/app.js'));
@@ -91,9 +114,14 @@ async function stage() {
 function isListening() {
   return new Promise(resolve => {
     const connection = connect(socket);
+    connection.setTimeout(300, () => {
+      connection.destroy();
+      resolve(false);
+    });
     connection.once('error', () => resolve(false));
     connection.once('connect', () => {
       connection.destroy();
+      sawReady = true;
       resolve(true);
     });
   });
@@ -110,53 +138,129 @@ async function applyBunCompatibility() {
   await rename(temporary, path);
 }
 
-function localMongoAvailable() {
+function localMongoAvailable(address) {
   return new Promise(resolve => {
-    const client = connect({ host: '127.0.0.1', port: 27017 });
+    const client = connect(address);
     const finish = available => {
       client.destroy();
       resolve(available);
     };
-    client.setTimeout(1200, () => finish(false));
+    client.setTimeout(800, () => finish(false));
     client.once('error', () => finish(false));
     client.once('connect', () => finish(true));
   });
 }
 
+async function localMongoCandidates() {
+  const [unix, tcp] = await Promise.all([
+    localMongoAvailable({ path: localMongoSocket }),
+    localMongoAvailable({ host: '127.0.0.1', port: 27017 }),
+  ]);
+  const addresses = [];
+  if (unix) {
+    addresses.push('mongodb://' + encodeURIComponent(localMongoSocket) + '/growi?directConnection=true');
+  }
+  if (tcp) addresses.push(defaultMongo);
+  return addresses;
+}
+
+class DatabaseError extends Error {}
+
+function probeError(error) {
+  if (error instanceof DatabaseError) return error;
+  const errors = [error, ...Array.from(error.reason?.servers?.values() || [], server => server.error)];
+  if (errors.some(cause => cause?.code === 18 || cause?.code === 13 ||
+      /authentication failed|bad auth/i.test(cause?.message || ''))) {
+    return new DatabaseError('MongoDB rejected the credentials or permissions. Check the username, password, and authSource.');
+  }
+  if (errors.some(cause => cause?.code === 'ECONNREFUSED' || cause?.code === 'ENOENT' ||
+      /ECONNREFUSED|connect ENOENT/i.test(cause?.message || ''))) {
+    return new DatabaseError('The MongoDB endpoint refused the connection. Start MongoDB or check its address.');
+  }
+  return new DatabaseError('MongoDB did not reply as a writable replica-set primary. Check the address, TLS settings and replica-set name.');
+}
+
+async function probeMongo(mongoose, uri, inspect) {
+  let connection;
+  try {
+    connection = mongoose.createConnection(uri, { serverSelectionTimeoutMS: 3500 });
+    await connection.asPromise();
+    const hello = await connection.db.admin().command({ hello: 1 });
+    if (!hello.setName) throw new DatabaseError('MongoDB is running in standalone mode. Enable a replica set for GROWI.');
+    if (!hello.isWritablePrimary) throw new DatabaseError('The MongoDB replica set has no writable primary at this address.');
+    return await inspect(hello, connection.db);
+  } catch (error) {
+    throw probeError(error);
+  } finally {
+    if (connection) await connection.close().catch(() => {});
+  }
+}
+
+function loadMongoose() {
+  const appRequire = createRequire(join(release, 'apps/app/package.json'));
+  return appRequire('mongoose');
+}
+
+async function resolveMongo(configured, addresses, inspect = () => false) {
+  const mongoose = loadMongoose();
+  if (configured) {
+    return { uri: configured, migrationComplete: await probeMongo(mongoose, configured, inspect) };
+  }
+  let failure;
+  for (const address of addresses) {
+    try {
+      const uri = new URL(address);
+      const direct = new URL(address);
+      direct.searchParams.set('directConnection', 'true');
+      const setName = await probeMongo(mongoose, direct.href, hello => hello.setName);
+      uri.searchParams.set('replicaSet', setName);
+      const migrationComplete = await probeMongo(mongoose, uri.href, inspect);
+      return { uri: uri.href, migrationComplete };
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  throw failure || new DatabaseError('No local MongoDB service is listening on the standard Unix socket or port 27017.');
+}
+
+async function migrationsApplied(_hello, database) {
+  const files = (await readdir(join(release, 'apps/app/dist/migrations')))
+    .filter(name => name.endsWith('.js'));
+  if (!files.length) return false;
+  const recorded = await database.collection('migrations')
+    .distinct('fileName', { fileName: { $in: files } }).catch(() => []);
+  return files.every(file => recorded.includes(file));
+}
+
 async function startOwner() {
   const lockFd = openSync(join(runtime, 'owner.lock'), 'a', 0o600);
+  let acquired = false;
   try {
     const lock = spawnSync('flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'pipe', lockFd] });
     if (lock.status === 1) return;
     if (lock.status !== 0) throw lock.error || new Error('Could not lock the GROWI runtime.');
+    acquired = true;
+    ownsRuntime = true;
     await rm(socket, { force: true });
-    const uri = await readMongo();
-    if (uri === defaultMongo && !await localMongoAvailable()) {
-      bootState = needsDatabase;
+    const configured = await readMongo().catch(error => {
+      if (sawReady) throw error;
+      throw new DatabaseError('The saved MongoDB URI is invalid. Enter a connection URI to continue.');
+    });
+    const addresses = configured ? [] : await localMongoCandidates();
+    if (!configured && !addresses.length) {
+      bootState = { phase: 'database', detail: 'No local MongoDB service is listening on the standard Unix socket or port 27017.' };
       return;
     }
     bootState = { phase: 'starting', detail: 'Preparing GROWI… The first launch extracts the bundled wiki.' };
     await stage();
     await applyBunCompatibility();
+    bootState = { phase: 'starting', detail: 'Checking the MongoDB connection…' };
     const app = join(release, 'apps/app');
-    const appRequire = createRequire(join(app, 'package.json'));
-    const mongoose = appRequire('mongoose');
-    let probe;
-    try {
-      probe = mongoose.createConnection(uri, { serverSelectionTimeoutMS: 3500 });
-      await probe.asPromise();
-      const topology = await probe.db.admin().command({ hello: 1 });
-      if (!topology.setName || !topology.isWritablePrimary) throw new Error('MongoDB replica set has no primary.');
-    } catch {
-      bootState = needsDatabase;
-      return;
-    } finally {
-      if (probe) await probe.close().catch(() => {});
-    }
+    const { uri, migrationComplete } = await resolveMongo(configured, addresses, sawReady ? migrationsApplied : undefined);
 
     const env = {
       ...process.env,
-      LD_LIBRARY_PATH: [join(web, 'openssl'), process.env.LD_LIBRARY_PATH].filter(Boolean).join(':'),
+      LD_LIBRARY_PATH: [join(assets, 'openssl'), process.env.LD_LIBRARY_PATH].filter(Boolean).join(':'),
       NODE_ENV: 'production',
       PORT: String(port),
       APP_SITE_URL: 'http://acde.local',
@@ -176,17 +280,21 @@ async function startOwner() {
       DOPAME_GROWI_SOCKET: socket,
     };
     delete env.NODE_OPTIONS;
-    bootState = { phase: 'starting', detail: 'Running GROWI database migrations…' };
-    await run(process.execPath, [
-      '--preload', 'dotenv-flow/config', 'node_modules/migrate-mongo/bin/migrate-mongo',
-      'up', '-f', 'config/migrate-mongo-config.cjs',
-    ], { cwd: app, env });
+    if (!migrationComplete) {
+      bootState = { phase: 'starting', detail: 'Running GROWI database migrations…' };
+      await run(process.execPath, [
+        '--preload', 'dotenv-flow/config', 'node_modules/migrate-mongo/bin/migrate-mongo',
+        'up', '-f', 'config/migrate-mongo-config.cjs',
+      ], { cwd: app, env });
+    }
+    await saveMongoSettings(activeSettings, uri);
     bootState = { phase: 'starting', detail: 'Starting the GROWI server…' };
     await run(process.execPath, [
-      '--preload', join(web, 'unix-listen.cjs'),
+      '--preload', fileURLToPath(new URL('./unix-listen.cjs', import.meta.url)),
       '--preload', 'dotenv-flow/config', 'dist/server/app.js',
     ], { cwd: app, env });
   } finally {
+    if (acquired) ownsRuntime = false;
     closeSync(lockFd);
   }
 }
@@ -195,6 +303,10 @@ let ownerTask;
 function ensureOwner() {
   if (ownerTask || bootState.phase === 'database' || bootState.phase === 'error') return;
   ownerTask = startOwner().catch(error => {
+    if (error instanceof DatabaseError) {
+      bootState = { phase: 'database', detail: error.message };
+      return;
+    }
     console.error('GROWI startup: ' + error.message);
     bootState = { phase: 'error', detail: 'GROWI could not start. Check the application log for the startup step that failed.' };
   }).finally(() => { ownerTask = undefined; });
@@ -209,7 +321,7 @@ function send(res, code, body, contentType = 'application/json; charset=utf-8') 
   res.end(typeof body === 'string' ? body : JSON.stringify(body));
 }
 
-function startupPage() {
+function startupPage(manage = false) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>GROWI</title><style>
 body{font:16px system-ui,sans-serif;background:#f5f7fa;color:#233047;margin:0}
@@ -219,19 +331,37 @@ input{box-sizing:border-box;width:100%;padding:.55rem;border:1px solid #8997a9;b
 button{margin-top:.8rem;padding:.6rem 1rem;background:#183876;color:white;border:0;border-radius:5px;cursor:pointer}
 button:focus-visible,input:focus-visible{outline:3px solid #3a70c8;outline-offset:2px}
 </style></head><body><main>
-<h1>GROWI</h1><p id="status" role="status" aria-live="polite">Preparing GROWI…</p>
-<form id="settings" hidden>
+<h1>${manage ? 'Database connection' : 'GROWI'}</h1>
+<p id="status" role="status" aria-live="polite">${manage
+    ? 'Save your edits before changing the connection. After saving the setting, close all GROWI windows and reopen the app to use it.'
+    : bootState.detail}</p>
+<form id="settings"${manage ? '' : ' hidden'}>
 <label for="uri">MongoDB connection URI</label>
-<input id="uri" type="password" autocomplete="off" required placeholder="${defaultMongo}" aria-describedby="mongo-hint">
-<p id="mongo-hint">Local default: <code>${defaultMongo}</code>. The URI must include a database name.</p>
-<button type="submit">Connect to MongoDB</button>
+<input id="uri" type="password" autocomplete="off" spellcheck="false" required placeholder="${defaultMongo}" aria-describedby="mongo-hint">
+<button id="reveal" type="button" aria-controls="uri" aria-pressed="false">Show connection URI</button>
+<p id="mongo-hint">GROWI tries the standard MongoDB Unix socket, then <code>${defaultMongo}</code>. The default database is <code>growi</code>.</p>
+<button type="submit">${manage ? 'Save connection' : 'Connect to MongoDB'}</button>
 </form>
 <button id="retry" type="button" hidden>Retry startup</button>
+<button id="automatic" type="button" hidden>Use the local connection</button>
+${manage ? '<p><a href="/">Return to GROWI</a></p>' : ''}
 </main><script>
 const status = document.getElementById('status');
 const settings = document.getElementById('settings');
 const retry = document.getElementById('retry');
+const automatic = document.getElementById('automatic');
+const reveal = document.getElementById('reveal');
+const input = document.getElementById('uri');
+const manage = ${manage};
+const managedByEnvironment = ${Boolean(process.env.GROWI_MONGO_URI)};
+reveal.addEventListener('click', () => {
+  const hidden = input.type === 'password';
+  input.type = hidden ? 'text' : 'password';
+  reveal.textContent = hidden ? 'Hide connection URI' : 'Show connection URI';
+  reveal.setAttribute('aria-pressed', String(hidden));
+});
 let busy = false;
+let configurationError;
 async function refresh() {
   if (busy) {
     setTimeout(refresh, 1200);
@@ -244,13 +374,14 @@ async function refresh() {
     if (state.phase === 'ready') {
       const destination = new URL(location.href);
       destination.searchParams.set('dopame-ready', String(Date.now()));
-      location.replace(destination.toString());
+      location.replace(destination.pathname + destination.search + destination.hash);
       navigating = true;
       return;
     }
-    status.textContent = state.detail;
-    settings.hidden = state.phase !== 'database';
+    status.textContent = configurationError || state.detail;
+    settings.hidden = state.phase !== 'database' || managedByEnvironment;
     retry.hidden = state.phase === 'starting';
+    automatic.hidden = settings.hidden || !state.custom;
   } catch {
     status.textContent = 'Waiting for the Dopame backend…';
   } finally {
@@ -260,52 +391,123 @@ async function refresh() {
 async function configure(event) {
   event.preventDefault();
   busy = true;
-  const input = document.getElementById('uri');
+  configurationError = undefined;
+  if (event.target === settings && !/^mongodb(?:\\+srv)?:\\/\\//i.test(input.value)) {
+    busy = false;
+    input.setCustomValidity('Enter a MongoDB URI.');
+    input.reportValidity();
+    return;
+  }
+  const controls = settings.querySelectorAll('button, input');
+  for (const control of [...controls, retry, automatic]) control.disabled = true;
   try {
     const response = await fetch('/__dopame/configure', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GROWI-Setup': '${hintToken}' },
-      body: JSON.stringify(event.target === settings ? { uri: input.value } : {}),
+      body: JSON.stringify(event.target === settings ? { uri: input.value } : { automatic: event.target === automatic }),
     });
-    if (!response.ok) { const state = await response.json(); status.textContent = state.error; return; }
+    const state = await response.json();
+    if (!response.ok) {
+      configurationError = state.error;
+      status.textContent = configurationError;
+      return;
+    }
     input.value = '';
-    settings.hidden = true;
-    retry.hidden = true;
+    input.type = 'password';
+    reveal.textContent = 'Show connection URI';
+    reveal.setAttribute('aria-pressed', 'false');
+    if (state.restartRequired) {
+      status.textContent = 'Connection saved. Close all GROWI windows and reopen the app to apply it.';
+      return;
+    }
+    settings.hidden = retry.hidden = automatic.hidden = true;
     status.textContent = 'Starting GROWI…';
   } catch {
     status.textContent = 'Unable to reach the Dopame backend.';
-  } finally { busy = false; }
+  } finally {
+    busy = false;
+    for (const control of [...controls, retry, automatic]) control.disabled = false;
+  }
 }
+input.addEventListener('input', () => input.setCustomValidity(''));
 settings.addEventListener('submit', configure);
 retry.addEventListener('click', configure);
-refresh();
+automatic.addEventListener('click', configure);
+if (!manage) refresh();
+else if (managedByEnvironment) {
+  settings.hidden = true;
+  status.textContent = 'The GROWI_MONGO_URI environment variable controls the connection.';
+} else {
+  fetch('/__dopame/status', {cache:'no-store'}).then(reply => reply.json()).then(state => {
+    automatic.hidden = !state.custom;
+  }).catch(() => {});
+}
 </script></body></html>`;
 }
 
 async function configure(req, res) {
   const provided = req.headers['x-growi-setup'];
   if (typeof provided !== 'string' || !/^[0-9a-f]{48}$/.test(provided) ||
-      !timingSafeEqual(Buffer.from(provided), Buffer.from(hintToken)) ||
-      !['database', 'error'].includes(bootState.phase) || await isListening()) {
+      !timingSafeEqual(Buffer.from(provided), Buffer.from(hintToken))) {
     return send(res, 403, { error: 'Open the GROWI setup screen and retry.' });
   }
+  if (configuring) return send(res, 409, { error: 'A connection check is already in progress.' });
+  configuring = true;
   try {
+    const ready = await isListening();
+    if (!ready && !['database', 'error'].includes(bootState.phase)) {
+      return send(res, 409, { error: 'Wait for the current GROWI startup to finish.' });
+    }
     let input = '';
     for await (const part of req) {
       input += part;
       if (input.length > 6000) return send(res, 413, { error: 'The setting is too large.' });
     }
-    const { uri } = JSON.parse(input);
-    if (uri !== undefined) {
-      const temporary = platformSettings + '.' + process.pid + '.tmp';
-      await writeFile(temporary, JSON.stringify({ uri: mongoUrl(uri) }), { mode: 0o600 });
-      await rename(temporary, platformSettings);
+    const { uri, automatic } = JSON.parse(input);
+    if (uri !== undefined || automatic === true) {
+      if (process.env.GROWI_MONGO_URI) {
+        return send(res, 409, { error: 'The GROWI_MONGO_URI environment variable controls the connection.' });
+      }
+      const normalized = uri === undefined ? null : mongoUrl(uri);
+      if (ready) {
+        await resolveMongo(normalized, normalized ? [] : await localMongoCandidates());
+      }
+      if (normalized) await saveMongoSettings(platformSettings, normalized);
+      else await rm(platformSettings, { force: true });
     }
+    if (ready) return send(res, 202, { accepted: true, restartRequired: true });
     bootState = { phase: 'starting', detail: 'Starting GROWI…' };
     ensureOwner();
     return send(res, 202, { accepted: true });
-  } catch {
-    return send(res, 400, { error: 'Enter a valid MongoDB URI with a database name.' });
+  } catch (error) {
+    if (error instanceof DatabaseError) return send(res, 422, { error: error.message });
+    if (error instanceof SyntaxError || error.message === 'Enter a valid MongoDB URI.') {
+      return send(res, 400, { error: 'Enter a valid MongoDB URI.' });
+    }
+    return send(res, 500, { error: 'Could not save the MongoDB connection setting.' });
+  } finally {
+    configuring = false;
   }
+}
+
+function documentRequest(req) {
+  if (req.method !== 'GET') return false;
+  if (req.headers['sec-fetch-dest'] === 'document') return true;
+  const url = new URL(req.url, 'http://acde.local');
+  if (url.pathname === '/') return true;
+  if (url.pathname.startsWith('/_')) return false;
+  return url.searchParams.has('dopame-ready') || req.headers.accept?.includes('text/html');
+}
+
+async function waitForOwner(milliseconds, isClosed) {
+  const deadline = Date.now() + milliseconds;
+  while (!isClosed()) {
+    if (await isListening()) return true;
+    if (bootState.phase !== 'starting') return false;
+    ensureOwner();
+    if (Date.now() >= deadline) return false;
+    await delay(150);
+  }
+  return false;
 }
 
 function proxy(req, res) {
@@ -355,7 +557,7 @@ function proxy(req, res) {
   outgoing.once('error', () => {
     ensureOwner();
     if (res.headersSent) return res.destroy();
-    if (req.method === 'GET' && (req.url === '/' || req.headers.accept?.includes('text/html'))) {
+    if (documentRequest(req)) {
       return send(res, 200, startupPage(), 'text/html; charset=utf-8');
     }
     send(res, 503, { error: 'GROWI is starting.' });
@@ -404,26 +606,39 @@ function attachmentChecksum(req, res, id) {
 }
 
 const server = createServer(async (req, res) => {
-  if (req.url === '/__dopame/status' && req.method === 'GET') {
-    if (await isListening()) return send(res, 200, { phase: 'ready' });
-    ensureOwner();
-    return send(res, 200, bootState);
+  if (req.url === settingsPath && req.method === 'GET') {
+    return send(res, 200, startupPage(true), 'text/html; charset=utf-8');
   }
+  if (req.url === '/__dopame/status' && req.method === 'GET') {
+    const custom = existsSync(platformSettings);
+    if (await isListening()) return send(res, 200, { phase: 'ready', custom });
+    ensureOwner();
+    return send(res, 200, { ...bootState, custom });
+  }
+  if (req.url === '/__dopame/configure' && req.method === 'POST') return configure(req, res);
+  const html = documentRequest(req);
+  // Dopame may restart its window backend when the startup page hands off to GROWI.
+  // On that navigation the release is already staged, so give GROWI time to remount.
+  const handoff = html && new URL(req.url, 'http://acde.local').searchParams.has('dopame-ready');
+  if (!await waitForOwner(html && !handoff ? 1500 : takeoverWaitMs, () => res.destroyed)) {
+    if (res.destroyed) return;
+    if (html) return send(res, 200, startupPage(), 'text/html; charset=utf-8');
+    return send(res, 503, { error: 'GROWI is starting.' });
+  }
+  if (res.destroyed) return;
   if (req.method === 'GET' && req.url?.startsWith('/__dopame/attachment-checksum?')) {
     const id = new URL(req.url, 'http://acde.local').searchParams.get('id');
     return attachmentChecksum(req, res, id);
   }
-  if (req.url === '/__dopame/configure' && req.method === 'POST') return configure(req, res);
-  if (req.method === 'GET' && (req.url === '/' || req.headers.accept?.includes('text/html'))) {
-    for (let attempt = 0; attempt < 45 && bootState.phase === 'starting' && !res.destroyed; attempt++) {
-      if (await isListening()) break;
-      await delay(200);
-    }
-  }
-  if (!res.destroyed) proxy(req, res);
+  proxy(req, res);
 });
 
-server.on('upgrade', (req, client, head) => {
+server.on('upgrade', async (req, client, head) => {
+  client.on('error', () => client.destroy());
+  if (!await waitForOwner(takeoverWaitMs, () => client.destroyed)) {
+    client.destroy();
+    return;
+  }
   const upstream = connect(socket);
   upstream.on('error', () => {
     ensureOwner();
@@ -445,6 +660,13 @@ server.listen(port);
 ensureOwner();
 
 function stop() {
+  if (ownsRuntime) {
+    try {
+      unlinkSync(socket);
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.error('Could not remove the closing GROWI socket: ' + error.code);
+    }
+  }
   if (child) {
     const running = child;
     running.once('exit', () => process.exit(0));

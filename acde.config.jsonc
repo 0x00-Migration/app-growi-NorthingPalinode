@@ -9,9 +9,13 @@
   "multiple": true,
   "requests": ["open-wiki-page"],
   "size": [1180, 820],
-  "public": "runtime-assets",
+  "public": "runtime-assets/web",
   "capabilities": { "open": ["growi"] },
-  "backend": { "entry": "src/server.js", "port": 3000 },
+  "backend": {
+    "entry": "src/server.js",
+    "port": 3000,
+    "files": ["runtime-assets/growi-v8.0.13-linux-amd64.tar.gz", "runtime-assets/openssl", "src/unix-listen.cjs"]
+  },
   "actions": [
     {
       "name": "create_wiki_page",
@@ -55,8 +59,57 @@
       }
     },
     {
+      "name": "open_wiki_page",
+      "description": "Open an existing wiki page. Use this before appending to a draft in another page.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of an existing GROWI wiki page."
+          },
+          "newWindow": {
+            "type": "boolean",
+            "description": "Open the page in a separate GROWI window."
+          },
+          "editMode": {
+            "type": "boolean",
+            "description": "Open the collaborative draft editor."
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of an existing GROWI wiki page."
+          },
+          "newWindow": {
+            "type": "boolean"
+          },
+          "editMode": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "newWindow",
+          "editMode"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "toolRisk": "risky"
+      }
+    },
+    {
       "name": "append_to_collaborative_draft",
-      "description": "Append Markdown to the live GROWI draft in the current editing window. Other windows editing the same page receive the changes. Does not publish.",
+      "description": "Append Markdown to the live draft on the current GROWI page. Opens its editor if needed. Other editing windows receive the changes.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -97,7 +150,7 @@
     },
     {
       "name": "attach_text_file_and_comment",
-      "description": "Upload a .txt file from provided text to an existing GROWI page and add a page comment. Returns the attachment ID and whether the comment was posted.",
+      "description": "Upload a .txt, .md, .csv, .json or .log file from provided text to an existing page and add a comment. Returns the attachment ID and whether the comment was posted.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -154,6 +207,70 @@
       },
       "annotations": {
         "toolRisk": "risky"
+      }
+    },
+    {
+      "name": "read_wiki_page",
+      "description": "Read the saved Markdown revision, attachment names and comments visible to the current GROWI account.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of an existing GROWI wiki page."
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of an existing GROWI wiki page."
+          },
+          "markdown": {
+            "type": "string"
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "comments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "path",
+          "markdown",
+          "attachments",
+          "comments"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "toolRisk": "readOnly"
       }
     }
   ]
