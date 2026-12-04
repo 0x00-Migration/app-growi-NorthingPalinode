@@ -7,6 +7,7 @@
   "entry": "/",
   "framework": "none",
   "multiple": true,
+  "heapMb": 1024,
   "requests": ["open-wiki-page"],
   "size": [1180, 820],
   "public": "runtime-assets/web",

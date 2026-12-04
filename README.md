@@ -31,7 +31,7 @@ acdev check --platform linux
 acdev build
 ~~~
 
-构建产物在 `.acde/`。CI 和 GROWI 的本地构建固定用上面的 1.2.3。
+构建产物在 `.acde/`。CI 和 GROWI 的本地构建固定用上面的 1.2.3。应用清单为 GROWI 的 Bun 后端与页面设置 `heapMb: 1024`，适用官方评测环境的 4 GiB 沙箱上限。
 
 ## 与原项目的差异与已知问题
 
@@ -60,13 +60,40 @@ acdev build
 
 ## 总管
 
-- **页面语义。** 为安装、登录、指定路径建页、编辑、上传、保存和评论补齐可读名称。数据库连接和检查结果有可读的状态信息。核心流程可按上面步骤复现，总管实跑待验。
-- **直接调用。** 包清单声明以下五项操作，通过当前 GROWI 账号执行。
-  - `create_wiki_page` 接收绝对页面路径和 Markdown。先调用创建父页，再调用创建子页。
-  - `open_wiki_page` 打开已存在的页面，可以选择新窗口和编辑模式。
-  - `append_to_collaborative_draft` 在当前目标页追加 Markdown，浏览模式下会先打开编辑器。内容进入实时草稿，用户可以继续编辑或保存。
-  - `attach_text_file_and_comment` 接收已有页面路径、文本文件名、文件内容和评论，返回附件 ID 和评论是否成功。文件名支持 `.txt`、`.md`、`.csv`、`.json` 和 `.log`。当前页处于浏览模式时，应用会刷新附件及评论列表。
-  - `read_wiki_page` 读取已保存的 Markdown、附件列表和评论。
+总管通过清单中声明的应用动作操作 GROWI。动作使用当前 GROWI 会话及其页面权限。首次安装时请在 GROWI 安装页创建管理员并登录，密码在安装页输入。
+
+### 动作与验收数据
+
+按表中顺序验证。先打开 GROWI 并登录，使用未占用的路径 `/action-acceptance`。开发机在项目根目录以 acdev 1.2.3 启动 `acdev dev` 后，另开终端执行以下命令。
+
+| 动作 | 对应核心任务 | 测试数据与预期结果 |
+| --- | --- | --- |
+| `create_wiki_page` | 建父页面和子页面 | 先在 `/action-acceptance` 保存 `# Parent`，再在 `/action-acceptance/child` 保存 `# Child`。每次返回对应 `path` 和 `pageId`，页面树中可分别打开两页。 |
+| `open_wiki_page` | 两个窗口协同编辑同一页面 | 打开 `/action-acceptance/child`，设置 `newWindow: true`、`editMode: true`。第二个 GROWI 窗口打开该子页并进入编辑模式。 |
+| `append_to_collaborative_draft` | 两个窗口协同编辑同一页面 | 两个窗口都打开该子页的编辑器，在动作目标窗口追加 `Draft acceptance proof`。返回 `appendedCharacters: 22`，另一窗口在刷新或保存前收到相同文字。 |
+| `attach_text_file_and_comment` | 上传附件并评论 | 在该子页上传 `acceptance.txt`，内容为 `Attachment acceptance proof`，评论为 `Comment acceptance proof`。返回附件 ID 和 `commentPosted: true`。下载文件应读到相同内容，页面显示该评论。 |
+| `read_wiki_page` | 建父子页面、保存协同修改、上传附件并评论 | 保存协同修改后读取 `/action-acceptance/child`。返回 Markdown、附件列表及评论，应包含样例正文、草稿标记、`acceptance.txt` 和评论。 |
+
+~~~sh
+acdev action growi create_wiki_page '{"path":"/action-acceptance","markdown":"# Parent"}'
+acdev action growi create_wiki_page '{"path":"/action-acceptance/child","markdown":"# Child"}'
+acdev action growi open_wiki_page '{"path":"/action-acceptance/child","editMode":true}'
+~~~
+
+双窗验收在 Dopame OS 桌面进行。先用 `open_wiki_page` 在当前窗口打开子页并进入编辑器，再调用同一动作并设置 `newWindow: true` 和 `editMode: true`。确认两窗都在编辑同一子页后，调用下一条动作。单应用开发会话可以自测追加内容，第二窗的同步由桌面验证。
+
+~~~sh
+acdev action growi append_to_collaborative_draft '{"path":"/action-acceptance/child","markdown":"Draft acceptance proof"}'
+~~~
+
+确认同步后用 **Save wiki page** 保存草稿，回到浏览模式，再执行以下两项。
+
+~~~sh
+acdev action growi attach_text_file_and_comment '{"path":"/action-acceptance/child","filename":"acceptance.txt","text":"Attachment acceptance proof","comment":"Comment acceptance proof"}'
+acdev action growi read_wiki_page '{"path":"/action-acceptance/child"}'
+~~~
+
+`acdev action` 是开发自测。总管工具发现、真实调用和审批由正式评测环境验证。
 
 ## AI 工具
 

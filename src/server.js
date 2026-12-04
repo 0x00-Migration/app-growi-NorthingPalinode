@@ -369,10 +369,11 @@ async function refresh() {
   }
   let navigating = false;
   try {
-    const reply = await fetch('/__dopame/status', {cache:'no-store'});
+    const reply = await fetch('/__dopame/status' + (location.pathname === '/' ? '?entry=root' : ''), {cache:'no-store'});
     const state = await reply.json();
     if (state.phase === 'ready') {
       const destination = new URL(location.href);
+      if (state.installer) destination.pathname = '/installer';
       destination.searchParams.set('dopame-ready', String(Date.now()));
       location.replace(destination.pathname + destination.search + destination.hash);
       navigating = true;
@@ -605,13 +606,28 @@ function attachmentChecksum(req, res, id) {
   check.end();
 }
 
+function needsInstaller() {
+  return new Promise(resolve => {
+    const check = connectHttp({ socketPath: socket, path: '/', method: 'HEAD' }, response => {
+      response.resume();
+      resolve(response.statusCode === 302 && response.headers.location === '/installer');
+    });
+    check.setTimeout(1500, () => check.destroy());
+    check.on('error', () => resolve(false));
+    check.end();
+  });
+}
+
 const server = createServer(async (req, res) => {
   if (req.url === settingsPath && req.method === 'GET') {
     return send(res, 200, startupPage(true), 'text/html; charset=utf-8');
   }
-  if (req.url === '/__dopame/status' && req.method === 'GET') {
+  if ((req.url === '/__dopame/status' || req.url === '/__dopame/status?entry=root') && req.method === 'GET') {
     const custom = existsSync(platformSettings);
-    if (await isListening()) return send(res, 200, { phase: 'ready', custom });
+    if (await isListening()) {
+      const installer = req.url.endsWith('?entry=root') && await needsInstaller();
+      return send(res, 200, { phase: 'ready', custom, installer });
+    }
     ensureOwner();
     return send(res, 200, { ...bootState, custom });
   }
