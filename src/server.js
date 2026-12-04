@@ -612,8 +612,9 @@ function needsInstaller() {
       response.resume();
       resolve(response.statusCode === 302 && response.headers.location === '/installer');
     });
-    check.setTimeout(1500, () => check.destroy());
-    check.on('error', () => resolve(false));
+    check.setTimeout(1500, () => check.destroy(new Error('Installer probe timed out.')));
+    check.once('error', () => resolve(false));
+    check.once('close', () => resolve(false));
     check.end();
   });
 }

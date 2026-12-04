@@ -114,6 +114,7 @@ function addAction(actions, name, handler) {
 }
 
 let pendingRevalidation;
+let savingWikiPage = false;
 
 function refreshPageLists(page) {
   if (!isCurrentPage(page) || visibleEditor()) return;
@@ -139,7 +140,8 @@ export function registerWikiActions(actions, openWiki, showStatus) {
     if (!page) return error('page_not_found', 'Open an existing wiki page you can access.');
     const destination = path.split('/').map(encodeURIComponent).join('/') + (editMode ? '#edit' : '');
     if (newWindow) {
-      await openWiki(destination);
+      // GROWI's editor rewrites the URL to its page ID. Open that URL directly in the new window.
+      await openWiki(editMode ? '/' + page._id + '#edit' : destination);
     } else if (isCurrentPage(page)) {
       if (editMode && !await openEditor(page, signal)) {
         return error('editor_not_open', 'The page is open, but its editor is unavailable.');
@@ -192,6 +194,48 @@ export function registerWikiActions(actions, openWiki, showStatus) {
     const length = view.state.doc.length;
     view.dispatch({ changes: { from: length, insert: (length ? '\n\n' : '') + markdown } });
     return { ok: true, output: { path, appendedCharacters: markdown.length } };
+  });
+
+  addAction(actions, 'save_wiki_page', async ({ path }, signal) => {
+    if (path !== '/' && !validPath(path)) return error('bad_args', 'Provide an absolute wiki path.');
+    const page = await getWikiPage(path, signal);
+    if (!page || !isCurrentPage(page)) {
+      return error('wrong_page', 'Use open_wiki_page for the requested page in the current window first.');
+    }
+    const view = visibleEditor();
+    if (!view) return error('editor_not_open', 'Open the collaborative editor before saving its draft.');
+    const saveButton = document.querySelector('[data-testid="save-page-btn"]');
+    const previousRevisionId = page.revision?._id;
+    if (!mongoId.test(previousRevisionId || '') || !saveButton?.getClientRects().length) {
+      return error('save_unavailable', 'The current wiki page is not ready to save.');
+    }
+    if (savingWikiPage || saveButton.disabled) {
+      return error('save_in_progress', 'Wait for the current save to finish before retrying.');
+    }
+
+    const markdown = view.state.doc.toString();
+    signal.throwIfAborted();
+    savingWikiPage = true;
+    try {
+      // Use GROWI's own save handler so it keeps revision checks and the editor lifecycle.
+      saveButton.click();
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline && isCurrentPage(page)) {
+        signal.throwIfAborted();
+        if (!visibleEditor()) {
+          const savedPage = await getWikiPage(path, signal);
+          const revision = savedPage?.revision;
+          if (savedPage?._id === page._id && mongoId.test(revision?._id || '') &&
+              revision._id !== previousRevisionId && revision.body === markdown) {
+            return { ok: true, output: { path, revisionId: revision._id } };
+          }
+        }
+        await new Promise(resolve => setTimeout(resolve, 150));
+      }
+      return error('save_not_confirmed', 'GROWI did not confirm a new revision for this draft. Read the saved page before retrying.');
+    } finally {
+      savingWikiPage = false;
+    }
   });
 
   addAction(actions, 'attach_text_file_and_comment', async ({ path, filename, text, comment }, signal) => {

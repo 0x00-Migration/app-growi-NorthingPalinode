@@ -150,6 +150,37 @@
       }
     },
     {
+      "name": "save_wiki_page",
+      "description": "Save the current collaborative GROWI draft and return its new revision ID after confirming it was saved. Call after append_to_collaborative_draft and before read_wiki_page.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of the wiki page currently open in the editor."
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "revisionId": {
+            "type": "string"
+          }
+        },
+        "required": ["path", "revisionId"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "toolRisk": "risky"
+      }
+    },
+    {
       "name": "attach_text_file_and_comment",
       "description": "Upload a .txt, .md, .csv, .json or .log file from provided text to an existing page and add a comment. Returns the attachment ID and whether the comment was posted.",
       "inputSchema": {
