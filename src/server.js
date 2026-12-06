@@ -22,6 +22,7 @@ const platformSettings = join(data, 'mongodb.json');
 const activeSettings = join(runtime, 'active-mongodb.json');
 const release = join(runtime, version);
 const hintToken = randomBytes(24).toString('hex');
+const siteMongoSocket = join(data, 'mongodb-27017.sock');
 const localMongoSocket = '/tmp/mongodb-27017.sock';
 const defaultMongo = 'mongodb://127.0.0.1:27017/growi';
 const settingsPath = '/__dopame/database';
@@ -152,14 +153,13 @@ function localMongoAvailable(address) {
 }
 
 async function localMongoCandidates() {
-  const [unix, tcp] = await Promise.all([
-    localMongoAvailable({ path: localMongoSocket }),
+  const sockets = [siteMongoSocket, localMongoSocket];
+  const [unixAvailable, tcp] = await Promise.all([
+    Promise.all(sockets.map(path => localMongoAvailable({ path }))),
     localMongoAvailable({ host: '127.0.0.1', port: 27017 }),
   ]);
-  const addresses = [];
-  if (unix) {
-    addresses.push('mongodb://' + encodeURIComponent(localMongoSocket) + '/growi?directConnection=true');
-  }
+  const addresses = sockets.filter((_, index) => unixAvailable[index])
+    .map(path => 'mongodb://' + encodeURIComponent(path) + '/growi?directConnection=true');
   if (tcp) addresses.push(defaultMongo);
   return addresses;
 }
@@ -220,7 +220,7 @@ async function resolveMongo(configured, addresses, inspect = () => false) {
       failure ??= error;
     }
   }
-  throw failure || new DatabaseError('No local MongoDB service is listening on the standard Unix socket or port 27017.');
+  throw failure || new DatabaseError('MongoDB is unavailable. The site socket, standard local socket and port 27017 did not respond.');
 }
 
 async function migrationsApplied(_hello, database) {
@@ -248,7 +248,7 @@ async function startOwner() {
     });
     const addresses = configured ? [] : await localMongoCandidates();
     if (!configured && !addresses.length) {
-      bootState = { phase: 'database', detail: 'No local MongoDB service is listening on the standard Unix socket or port 27017.' };
+      bootState = { phase: 'database', detail: 'MongoDB is unavailable. The site socket, standard local socket and port 27017 did not respond.' };
       return;
     }
     bootState = { phase: 'starting', detail: 'Preparing GROWI… The first launch extracts the bundled wiki.' };
@@ -339,7 +339,7 @@ button:focus-visible,input:focus-visible{outline:3px solid #3a70c8;outline-offse
 <label for="uri">MongoDB connection URI</label>
 <input id="uri" type="password" autocomplete="off" spellcheck="false" required placeholder="${defaultMongo}" aria-describedby="mongo-hint">
 <button id="reveal" type="button" aria-controls="uri" aria-pressed="false">Show connection URI</button>
-<p id="mongo-hint">GROWI tries the standard MongoDB Unix socket, then <code>${defaultMongo}</code>. The default database is <code>growi</code>.</p>
+<p id="mongo-hint">GROWI tries the site and standard MongoDB Unix sockets, then <code>${defaultMongo}</code>. The default database is <code>growi</code>.</p>
 <button type="submit">${manage ? 'Save connection' : 'Connect to MongoDB'}</button>
 </form>
 <button id="retry" type="button" hidden>Retry startup</button>

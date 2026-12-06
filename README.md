@@ -17,8 +17,14 @@ GROWI 是支持多人协同编辑的 Markdown 团队维基。此仓库将 GROWI 
 ## 服务
 
 - **随包携带** GROWI v8.0.13 及其 Linux x86_64 应用依赖。随包附带 OpenSSL 3.5.9 共享库，供 Prisma 使用。[构建脚本](scripts/stage-release.mjs)从公开的 GROWI 容器注册表下载固定应用层并校验 SHA-256。安装和启动无需 Docker。
-- **现场安装** MongoDB 6.0 或以上并配置副本集，单节点即可。开发验证使用 MongoDB 8.0.16。应用先探测 `/tmp/mongodb-27017.sock`，再探测 `127.0.0.1:27017`，并读取实际的副本集名称。可在启动页或 **Wiki → Database connection…** 填写 MongoDB URI。省略数据库名时使用 `growi`，副本集需有可写主节点。保存新的连接设置后，关闭所有 GROWI 窗口并重新打开以应用。建议用空数据库验证首次设置。
+- **现场安装** MongoDB 6.0 或以上并配置副本集，单节点即可。开发验证使用 MongoDB 8.0.16。应用依次探测现场提供在 GROWI 数据目录中的 `mongodb-27017.sock`、标准 `/tmp/mongodb-27017.sock` 及 `127.0.0.1:27017`，并读取实际副本集名称。评测端可将 MongoDB 的 Unix Socket 放在 `$XDG_DATA_HOME/acde/apps/growi/mongodb-27017.sock`，默认位于 `~/.local/share/acde/apps/growi/`，授予启动 Dopame 的用户连接权限。应用隔离环境可能有独立的 `/tmp` 和回环网络，现场服务放在应用可读的数据目录时，两边可用同一个 Socket。可在启动页或 **Wiki → Database connection…** 填写 MongoDB URI。省略数据库名时使用 `growi`，副本集需有可写主节点。保存新的连接设置后，关闭所有 GROWI 窗口并重新打开以应用。空数据库用于首次设置，第二轮验收复用同一数据库。
 - **通信** Dopame 为每个窗口提供私有 `3000.sock`。共享 GROWI 服务使用应用数据目录下的 `.runtime/growi.sock`。本次迁移关闭全文搜索，现场无需启动 Elasticsearch。
+
+## 安装与首次使用
+
+1. 使用赛事重建的 Linux x86_64 安装包。自测时也可使用同一提交的 Actions 构建产物。包内有 `package.json`、`web/` 和 `backend/`。
+2. 需要手动放置包时，用文件管理器解压并显示隐藏目录，将包目录命名为 `growi`，放入主目录下的 `.local/share/acde/packages/`。最终路径为 `~/.local/share/acde/packages/growi/package.json`。已由评测环境安装的包可以直接打开。
+3. 在 Dopame 的「应用」列表打开 **GROWI**。首次启动会展开内置运行文件并迁移数据库。现场 MongoDB 可用时，空库会进入 **Create an initial account**。在安装页填写用户 ID、名称、邮箱与密码。
 
 ## 构建
 
@@ -42,7 +48,7 @@ acdev build
 
 ## 核心功能怎么验
 
-1. **首次设置管理员。** 启动空的 MongoDB 副本集并打开 GROWI。标准本机副本集在线时直接进入安装页。使用其他地址时可从启动页或 **Wiki → Database connection…** 填写 URI。在 GROWI 安装页填写用户 ID、名称、邮箱和密码。创建后进入 Wiki，退出后能用同一凭据登录。
+1. **首次设置管理员。** 启动空的 MongoDB 副本集并打开 GROWI。应用能访问现场副本集的 Socket 或 TCP 地址时，空库直接进入安装页。使用其他地址时可从启动页或 **Wiki → Database connection…** 填写 URI。在 GROWI 安装页填写用户 ID、名称、邮箱和密码。创建后进入 Wiki，退出后能用同一凭据登录。
 2. **创建父页面与子页面。** 在原生菜单打开 **Wiki → Create page by path**，填写 `/acceptance` 并选择 **Create page at this path**。输入正文后选择 **Save wiki page**。重复操作创建 `/acceptance/child`。分别保存有区分度的正文，从页面树展开 `/acceptance`，确认可以打开两页并读回正文。
 3. **双窗协同。** 打开 `/acceptance/child`，点击 **Open new window** 或 **Wiki → Open another GROWI window** 打开第二窗。两个窗口都进入编辑模式，在第一窗输入一段唯一文本。第二窗应在刷新或保存前收到文本。
 4. **上传附件并评论。** 在子页编辑器上传 `acceptance.txt` 并保存。下载页面里的附件，比对文件内容。在同一子页发表评论并重新打开，核对附件和评论都可查回。
@@ -53,11 +59,17 @@ acdev build
 2. **检查标题结构。** 在同页写入 `# 标题` 与 `### 跳级标题`，再选择 **Wiki → Check heading structure**。应指出 H3 跳过 H2，并可点击定位。审查也会标记重复标题和多余的 H1，并可复制 Markdown 目录。编辑预览或已保存正文均可检查。
 3. **核对附件 SHA-256。** 上传文件到当前页。正文里的附件链接和当前页附件区都可以核对。选择 **Wiki → Verify attachment checksum**，在列表选中文件并计算。显示文件字节数及散列值，可用 `sha256sum acceptance.txt` 对比。校验使用当前账号读取原附件，单文件上限 50 MiB。
 4. **查看页面待办。** 在同一页写入 `- [ ] 发布手册`、`- [x] 审阅手册`、`- [ ] 检查链接` 并保存。选择 **Wiki → Review page tasks** 应显示 2 项待办、1 项完成。可以切换查看全部或仅未完成的任务，也可复制待办 Markdown。点击对应任务，会关闭报告并将焦点移到其正文位置。报告只读取当前页或编辑预览。
-5. **导入和导出本地 Markdown。** 创建一个 UTF-8 的 `handbook.md`，写入 `# 随手手册` 和一行样例正文。选择 **Wiki → Import Markdown as a page**，选中文件并填入未占用的路径 `/markdown-acceptance`。打开新页，核对标题和正文。选择 **Wiki → Export page as Markdown**，将已保存的正文导出到另一处，打开文件并与原文件比对。支持 `.md` 和 `.markdown`，导入上限为 1 MiB。同名页面保留原有内容。
+5. **从本地 Markdown 新建页面。** 创建一个 UTF-8 的 `handbook.md`，写入 `# 随手手册` 和一行样例正文。选择 **Wiki → Import Markdown as a page**，选中文件并填入未占用的路径 `/markdown-acceptance`。打开新页，核对标题和正文。选择 **Wiki → Export page as Markdown**，将已保存的正文导出到另一处，打开文件并与原文件比对。支持 `.md` 和 `.markdown`，导入上限为 1 MiB。同名页面保留原有内容。上游已有 Markdown 导出，导出用于交叉验证导入结果。
 
-## 总管
+完成第一轮后关闭所有 GROWI 窗口。第二轮使用同一管理员、数据库和父页面。打开首轮子页面读回正文、附件及评论，再在同一父页新建第二子页，双窗同步未保存草稿，保存后重新下载附件并核对新评论。
 
-总管通过清单中声明的应用动作操作 GROWI。动作使用当前 GROWI 会话及其页面权限。首次安装时请在 GROWI 安装页创建管理员并登录，密码在安装页输入。
+## 总管能操作
+
+按核心功能清单在语义树中识别 **User ID**、**Name**、**Email**、**Password** 和 **Create**。用 **Create page at this path** 建父子页面，在 **Markdown editor** 中输入并点击 **Save wiki page**。通过 **Open new window** 打开第二窗，比较保存前草稿，再用 **Attachment options**、**Add a comment** 和 **Post comment** 完成附件评论任务。使用验收方提供的文本文件。
+
+## 总管能调用
+
+总管可直接调用清单中声明的应用动作。动作使用当前 GROWI 会话及其页面权限。首次安装时请在 GROWI 安装页创建管理员并登录，密码在安装页输入。
 
 ### 动作与验收数据
 
