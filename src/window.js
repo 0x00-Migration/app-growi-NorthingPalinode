@@ -124,42 +124,52 @@ function nameControls() {
   }
   const modes = document.getElementById('grw-page-editor-mode-manager');
   const wikiBody = document.querySelector('.wiki:not(.comment)');
-  let openButton = document.getElementById('dopame-open-wiki-window');
+  let controls = document.getElementById('dopame-wiki-page-controls');
   if (!modes && !wikiBody) {
-    openButton?.remove();
+    controls?.remove();
     return;
   }
-  if (!openButton) {
-    openButton = document.createElement('button');
-    openButton.id = 'dopame-open-wiki-window';
-    openButton.type = 'button';
-    openButton.className = 'btn btn-sm btn-outline-secondary ms-2 flex-shrink-0';
-    openButton.textContent = 'Open new window';
-    openButton.addEventListener('click', openAnotherWindow);
+  if (!controls) {
+    controls = document.createElement('div');
+    controls.id = 'dopame-wiki-page-controls';
+    controls.className = 'd-flex flex-wrap gap-2 mb-2';
+    for (const [label, onClick] of [
+      ['Create page by path', openPageCreation],
+      ['Open new window', openAnotherWindow],
+    ]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn btn-sm btn-outline-secondary';
+      button.textContent = label;
+      button.addEventListener('click', onClick);
+      controls.append(button);
+    }
   }
   if (wikiBody) {
-    openButton.style.display = 'block';
-    openButton.style.width = 'fit-content';
-    openButton.style.marginBlockEnd = '.5rem';
-    if (openButton.nextElementSibling !== wikiBody) wikiBody.before(openButton);
-  } else if (openButton.previousElementSibling !== modes) {
-    openButton.removeAttribute('style');
-    modes.after(openButton);
+    if (controls.nextElementSibling !== wikiBody) wikiBody.before(controls);
+  } else if (controls.previousElementSibling !== modes) {
+    modes.after(controls);
   }
 }
 
-nameControls();
-let framePending = false;
-new MutationObserver(records => {
-  if (framePending || records.every(record =>
-    record.type === 'childList' && record.target.nodeType === 1 && record.target.closest('.cm-content')
-  )) return;
-  framePending = true;
-  requestAnimationFrame(() => {
-    framePending = false;
-    nameControls();
-  });
-}).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable'] });
+function observeControls() {
+  nameControls();
+  let framePending = false;
+  new MutationObserver(records => {
+    if (framePending || records.every(record =>
+      record.type === 'childList' && record.target.nodeType === 1 && record.target.closest('.cm-content')
+    )) return;
+    framePending = true;
+    requestAnimationFrame(() => {
+      framePending = false;
+      nameControls();
+    });
+  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable'] });
+}
+
+// Register the window request before the upstream page and its resources finish loading.
+if (document.body) observeControls();
+else document.addEventListener('DOMContentLoaded', observeControls, { once: true });
 
 import('acde:actions').then(
   ({ actions }) => registerWikiActions(actions, openWiki, showStatus),

@@ -9,7 +9,7 @@ GROWI 是支持多人协同编辑的 Markdown 团队维基。此仓库将 GROWI 
 
 ## 改了什么
 
-- [应用配置](acde.config.jsonc)声明多窗口。[窗口适配层](src/window.js)增加 Wiki 菜单和页面里的 **Open new window** 按钮，从当前页面打开一个新的 Dopame 窗口。
+- [应用配置](acde.config.jsonc)声明多窗口。[窗口适配层](src/window.js)增加 Wiki 菜单和页面里的 **Create page by path**、**Open new window** 按钮，从当前页面打开一个新的 Dopame 窗口。
 - [后端适配层](src/server.js)在应用数据目录里启动共享的上游 Express、Next.js 和 Yjs。Dopame 的同源 HTTP 和 WebSocket 走各自的私有套接字，协同会话共用 GROWI 服务。
 - [Linux 监听适配](src/unix-listen.cjs)让 Bun 中的 GROWI 在 Unix 套接字上监听。后端适配层也处理运行时的垃圾回收和页面启动兼容性。
 - 启动时显示进度，探测现场 MongoDB 并运行上游数据库迁移。连接失败时，启动页会显示原因，并提供连接设置。页面、评论和 GridFS 附件保存在 MongoDB。
@@ -49,11 +49,13 @@ acdev build
 ## 核心功能怎么验
 
 1. **首次设置管理员。** 启动空的 MongoDB 副本集并打开 GROWI。应用能访问现场副本集的 Socket 或 TCP 地址时，空库直接进入安装页。使用其他地址时可从启动页或 **Wiki → Database connection…** 填写 URI。在 GROWI 安装页填写用户 ID、名称、邮箱和密码。创建后进入 Wiki，退出后能用同一凭据登录。
-2. **创建父页面与子页面。** 在原生菜单打开 **Wiki → Create page by path**，填写 `/acceptance` 并选择 **Create page at this path**。输入正文后选择 **Save wiki page**。重复操作创建 `/acceptance/child`。分别保存有区分度的正文，从页面树展开 `/acceptance`，确认可以打开两页并读回正文。
+2. **创建父页面与子页面。** 在页面中点 **Create page by path**，也可用原生菜单 **Wiki → Create page by path**，填写 `/acceptance` 并选择 **Create page at this path**。输入正文后选择 **Save wiki page**。重复操作创建 `/acceptance/child`。分别保存有区分度的正文，从页面树展开 `/acceptance`，确认可以打开两页并读回正文。
 3. **双窗协同。** 打开 `/acceptance/child`，点击 **Open new window** 或 **Wiki → Open another GROWI window** 打开第二窗。在两个窗口分别点击 **Edit wiki page**，在第一窗输入一段唯一文本。第二窗应在刷新或保存前收到文本。
 4. **上传附件并评论。** 在子页编辑器上传 `acceptance.txt` 并保存。下载页面里的附件，比对文件内容。在同一子页发表评论并重新打开，核对附件和评论都可查回。
 
-完成第一轮后关闭所有 GROWI 窗口。第二轮使用同一管理员、数据库和父页面。打开首轮子页面读回正文、附件及评论，再在同一父页新建第二子页，双窗同步未保存草稿，保存后重新下载附件并核对新评论。
+12 月 5 日公开镜像已实测从应用数据目录的 Unix Socket 自动接入空副本集并创建管理员。用选手指南的 acdev 1.2.3-ces.2 和配套 SDK 构建的同一包也通过两轮父子页、双窗协同、附件、评论和关窗后设置与数据读回。
+
+第一轮末尾从 **Open user menu → Settings → Other Settings** 打开个人设置并切换到 **Dark**。关闭所有 GROWI 窗口并重开，核对深色主题和已保存内容。第二轮使用同一管理员、数据库和父页面。打开首轮子页面读回正文、附件及评论，再在同一父页新建第二子页，双窗同步未保存草稿，保存后重新下载附件并核对新评论。
 
 ## 新功能
 
@@ -65,7 +67,7 @@ acdev build
 
 ## 总管能操作
 
-按核心功能清单在语义树中识别 **User ID**、**Name**、**Email**、**Password** 和 **Create**。用 **Create page at this path** 建父子页面，在 **Markdown editor** 中输入并点击 **Save wiki page**。通过 **Open new window** 打开第二窗，在两窗都选择 **Edit wiki page**，比较保存前草稿，再用 **Attachment options**、**Add a comment** 和 **Post comment** 完成附件评论任务。使用验收方提供的文本文件。
+按核心功能清单在语义树中识别 **User ID**、**Name**、**Email**、**Password** 和 **Create**。点击页面中的 **Create page by path** 打开路径表单，再用 **Create page at this path** 建父子页面，在 **Markdown editor** 中输入并点击 **Save wiki page**。通过 **Open new window** 打开第二窗，在两窗都选择 **Edit wiki page**，比较保存前草稿，再用 **Attachment options → Files**、**Add a comment** 和 **Post comment** 完成附件评论任务。使用验收方提供的文本文件。
 
 ## 总管能调用
 

@@ -27,6 +27,7 @@ const localMongoSocket = '/tmp/mongodb-27017.sock';
 const defaultMongo = 'mongodb://127.0.0.1:27017/growi';
 const settingsPath = '/__dopame/database';
 const takeoverWaitMs = 8000;
+const startupHandoffWaitMs = 60_000;
 let sawReady = false;
 let configuring = false;
 let ownsRuntime = false;
@@ -530,7 +531,7 @@ function proxy(req, res) {
     let pending = Buffer.alloc(0);
     let injected = false;
     const compatibility = Buffer.from('<script>try{performance.mark("navigationStart")}catch{}</script>');
-    const windowScript = '<script type="module" src="/dopame-window.js"></script>';
+    const windowScript = Buffer.from('<script type="module" async src="/dopame-window.js"></script>');
     const html = new Transform({
       transform(chunk, encoding, done) {
         if (injected) return done(null, chunk);
@@ -540,14 +541,17 @@ function proxy(req, res) {
         const index = head === -1 ? 0 : head + '<head>'.length;
         this.push(pending.subarray(0, index));
         this.push(compatibility);
+        this.push(windowScript);
         this.push(pending.subarray(index));
         pending = Buffer.alloc(0);
         injected = true;
         done();
       },
       flush(done) {
-        if (!injected) this.push(pending);
-        this.push(windowScript);
+        if (!injected) {
+          this.push(pending);
+          this.push(windowScript);
+        }
         done();
       },
     });
@@ -637,7 +641,8 @@ const server = createServer(async (req, res) => {
   // Dopame may restart its window backend when the startup page hands off to GROWI.
   // On that navigation the release is already staged, so give GROWI time to remount.
   const handoff = html && new URL(req.url, 'http://acde.local').searchParams.has('dopame-ready');
-  if (!await waitForOwner(html && !handoff ? 1500 : takeoverWaitMs, () => res.destroyed)) {
+  const waitMs = handoff ? startupHandoffWaitMs : takeoverWaitMs;
+  if (!await waitForOwner(waitMs, () => res.destroyed)) {
     if (res.destroyed) return;
     if (html) return send(res, 200, startupPage(), 'text/html; charset=utf-8');
     return send(res, 503, { error: 'GROWI is starting.' });
