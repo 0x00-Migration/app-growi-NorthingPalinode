@@ -225,7 +225,7 @@ try {
 const publicDir = join(assets, 'web');
 await mkdir(publicDir, { recursive: true });
 await copyFile(join(root, 'src', 'window.js'), join(publicDir, 'dopame-window.js'));
-for (const script of ['review.js', 'actions.js', 'markdown.js']) {
+for (const script of ['review.js', 'actions.js', 'markdown.js', 'folder-import.js']) {
   await copyFile(join(root, 'src', script), join(publicDir, script));
 }
 console.log('Verified GROWI v8.0.13 Linux x86_64 release.');

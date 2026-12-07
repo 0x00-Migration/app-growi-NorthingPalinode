@@ -1,5 +1,6 @@
 import { open } from 'acde:open';
 import self from 'acde:window';
+import { exposeFolderImport } from './folder-import.js';
 import { registerWikiActions } from './actions.js';
 import { exportMarkdown, importMarkdown } from './markdown.js';
 import { auditHeadings, checkAttachments, checkLinks, reviewPageTasks } from './review.js';
@@ -87,6 +88,7 @@ const names = {
   '#tiName': 'Name',
   '#tiEmail': 'Email',
   '#tiPassword': 'Password',
+  'form:has(#tiUsername) button.btn-register[type=submit]': 'Create',
   '[data-testid="grw-page-create-button"] .btn-group > button': 'Create page',
   '[data-testid="row-create-page-under-below"] input[type="text"]': 'New page path',
   '[data-testid="btn-create-page-under-below"]': 'Create page at this path',
@@ -109,7 +111,7 @@ function nameControls() {
       if (!element.hasAttribute('aria-label')) element.setAttribute('aria-label', name);
     }
   }
-  for (const icon of document.querySelectorAll('#grw-page-editor-mode-manager button .material-symbols-outlined, [data-testid="page-editor"] .dropzone button .material-symbols-outlined')) {
+  for (const icon of document.querySelectorAll('#grw-page-editor-mode-manager button .material-symbols-outlined, form:has(#tiUsername) button.btn-register .material-symbols-outlined, [data-testid="page-editor"] .dropzone button .material-symbols-outlined')) {
     if (!icon.hasAttribute('aria-hidden')) icon.setAttribute('aria-hidden', 'true');
   }
   for (const toggle of document.querySelectorAll('[data-testid="grw-pagetree-item-container"] button.btn-triangle')) {
@@ -167,9 +169,18 @@ function observeControls() {
   }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable'] });
 }
 
-// Register the window request before the upstream page and its resources finish loading.
-if (document.body) observeControls();
-else document.addEventListener('DOMContentLoaded', observeControls, { once: true });
+// Keep the request listener early, but wait for page load before modifying the wiki DOM.
+function afterPageLoad() {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    observeControls();
+    exposeFolderImport(
+      () => document.querySelector('[data-testid="page-editor"] .dropdown-menu .dropzone input[type="file"]:not([accept])'),
+      [['downloads', 'Downloads']], ['txt', 'md', 'pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp'],
+    );
+  }));
+}
+if (document.readyState === 'complete') afterPageLoad();
+else window.addEventListener('load', afterPageLoad, { once: true });
 
 import('acde:actions').then(
   ({ actions }) => registerWikiActions(actions, openWiki, showStatus),

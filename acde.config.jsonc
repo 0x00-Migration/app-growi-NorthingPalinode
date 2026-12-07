@@ -17,6 +17,7 @@
   ],
   "public": "runtime-assets/web",
   "capabilities": {
+    "fs": { "roots": ["downloads"] },
     "open": [
       "growi"
     ]

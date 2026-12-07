@@ -24,6 +24,7 @@ const release = join(runtime, version);
 const hintToken = randomBytes(24).toString('hex');
 const siteMongoSocket = join(data, 'mongodb-27017.sock');
 const localMongoSocket = '/tmp/mongodb-27017.sock';
+const siteMongoUri = 'mongodb://' + encodeURIComponent(siteMongoSocket) + '/growi?directConnection=true';
 const defaultMongo = 'mongodb://127.0.0.1:27017/growi';
 const settingsPath = '/__dopame/database';
 const takeoverWaitMs = 8000;
@@ -166,9 +167,18 @@ async function localMongoCandidates() {
 }
 
 class DatabaseError extends Error {}
+class UninitializedReplicaSet extends DatabaseError {
+  constructor(canInitialize = false) {
+    super('MongoDB is configured as a replica set but has not been initialized. Initialize it before starting GROWI.');
+    this.canInitialize = canInitialize;
+  }
+}
 
 function probeError(error) {
   if (error instanceof DatabaseError) return error;
+  if (Array.from(error.reason?.servers?.values() || []).some(server => server.type === 'RSGhost')) {
+    return new UninitializedReplicaSet();
+  }
   const errors = [error, ...Array.from(error.reason?.servers?.values() || [], server => server.error)];
   if (errors.some(cause => cause?.code === 18 || cause?.code === 13 ||
       /authentication failed|bad auth/i.test(cause?.message || ''))) {
@@ -187,6 +197,7 @@ async function probeMongo(mongoose, uri, inspect) {
     connection = mongoose.createConnection(uri, { serverSelectionTimeoutMS: 3500 });
     await connection.asPromise();
     const hello = await connection.db.admin().command({ hello: 1 });
+    if (hello.isreplicaset && !hello.setName) throw new UninitializedReplicaSet();
     if (!hello.setName) throw new DatabaseError('MongoDB is running in standalone mode. Enable a replica set for GROWI.');
     if (!hello.isWritablePrimary) throw new DatabaseError('The MongoDB replica set has no writable primary at this address.');
     return await inspect(hello, connection.db);
@@ -202,10 +213,26 @@ function loadMongoose() {
   return appRequire('mongoose');
 }
 
+function singleMember(hello) {
+  return hello.hosts?.length === 1 && !hello.passives?.length && !hello.arbiters?.length;
+}
+
 async function resolveMongo(configured, addresses, inspect = () => false) {
   const mongoose = loadMongoose();
   if (configured) {
-    return { uri: configured, migrationComplete: await probeMongo(mongoose, configured, inspect) };
+    try {
+      return { uri: configured, migrationComplete: await probeMongo(mongoose, configured, inspect) };
+    } catch (error) {
+      const direct = new URL(configured);
+      if (direct.protocol !== 'mongodb:' || direct.host.includes(',') ||
+          [...direct.searchParams.keys()].some(key => key.toLowerCase() === 'directconnection')) throw error;
+      direct.searchParams.set('directConnection', 'true');
+      const migrationComplete = await probeMongo(mongoose, direct.href, (hello, database) => {
+        if (!singleMember(hello)) throw error;
+        return inspect(hello, database);
+      });
+      return { uri: direct.href, migrationComplete };
+    }
   }
   let failure;
   for (const address of addresses) {
@@ -213,15 +240,54 @@ async function resolveMongo(configured, addresses, inspect = () => false) {
       const uri = new URL(address);
       const direct = new URL(address);
       direct.searchParams.set('directConnection', 'true');
-      const setName = await probeMongo(mongoose, direct.href, hello => hello.setName);
-      uri.searchParams.set('replicaSet', setName);
-      const migrationComplete = await probeMongo(mongoose, uri.href, inspect);
-      return { uri: uri.href, migrationComplete };
+      const hello = await probeMongo(mongoose, direct.href, reply => reply);
+      uri.searchParams.set('replicaSet', hello.setName);
+      try {
+        return { uri: uri.href, migrationComplete: await probeMongo(mongoose, uri.href, inspect) };
+      } catch (error) {
+        if (uri.searchParams.get('directConnection') === 'true' || !singleMember(hello)) throw error;
+        direct.searchParams.set('replicaSet', hello.setName);
+        return { uri: direct.href, migrationComplete: await probeMongo(mongoose, direct.href, inspect) };
+      }
     } catch (error) {
-      failure ??= error;
+      if (address === siteMongoUri && error instanceof UninitializedReplicaSet) {
+        failure ??= new UninitializedReplicaSet(true);
+      } else {
+        failure ??= error;
+      }
     }
   }
   throw failure || new DatabaseError('MongoDB is unavailable. The site socket, standard local socket and port 27017 did not respond.');
+}
+
+async function initializeSiteReplicaSet() {
+  const mongoose = loadMongoose();
+  const client = new mongoose.mongo.MongoClient(siteMongoUri, {
+    serverSelectionTimeoutMS: 3500, socketTimeoutMS: 5000,
+  });
+  try {
+    await client.connect();
+    const admin = client.db('admin');
+    const hello = await admin.command({ hello: 1 });
+    if (!hello.isreplicaset || hello.setName) {
+      throw new DatabaseError('The MongoDB site socket no longer points to an uninitialized replica set. Retry startup.');
+    }
+    await admin.command({ replSetInitiate: 1 });
+  } catch (error) {
+    throw probeError(error);
+  } finally {
+    await client.close();
+  }
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    try {
+      await probeMongo(mongoose, siteMongoUri, () => false);
+      return;
+    } catch {
+      await delay(450);
+    }
+  }
+  throw new DatabaseError('MongoDB was initialized but has not elected a writable primary yet. Wait a moment, then retry startup.');
 }
 
 async function migrationsApplied(_hello, database) {
@@ -305,7 +371,7 @@ function ensureOwner() {
   if (ownerTask || bootState.phase === 'database' || bootState.phase === 'error') return;
   ownerTask = startOwner().catch(error => {
     if (error instanceof DatabaseError) {
-      bootState = { phase: 'database', detail: error.message };
+      bootState = { phase: 'database', detail: error.message, canInitialize: error.canInitialize === true };
       return;
     }
     console.error('GROWI startup: ' + error.message);
@@ -345,12 +411,14 @@ button:focus-visible,input:focus-visible{outline:3px solid #3a70c8;outline-offse
 </form>
 <button id="retry" type="button" hidden>Retry startup</button>
 <button id="automatic" type="button" hidden>Use the local connection</button>
+<button id="initialize" type="button" hidden>Initialize single-node replica set</button>
 ${manage ? '<p><a href="/">Return to GROWI</a></p>' : ''}
 </main><script>
 const status = document.getElementById('status');
 const settings = document.getElementById('settings');
 const retry = document.getElementById('retry');
 const automatic = document.getElementById('automatic');
+const initialize = document.getElementById('initialize');
 const reveal = document.getElementById('reveal');
 const input = document.getElementById('uri');
 const manage = ${manage};
@@ -384,6 +452,7 @@ async function refresh() {
     settings.hidden = state.phase !== 'database' || managedByEnvironment;
     retry.hidden = state.phase === 'starting';
     automatic.hidden = settings.hidden || !state.custom;
+    initialize.hidden = !state.canInitialize;
   } catch {
     status.textContent = 'Waiting for the Dopame backend…';
   } finally {
@@ -401,11 +470,11 @@ async function configure(event) {
     return;
   }
   const controls = settings.querySelectorAll('button, input');
-  for (const control of [...controls, retry, automatic]) control.disabled = true;
+  for (const control of [...controls, retry, automatic, initialize]) control.disabled = true;
   try {
     const response = await fetch('/__dopame/configure', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GROWI-Setup': '${hintToken}' },
-      body: JSON.stringify(event.target === settings ? { uri: input.value } : { automatic: event.target === automatic }),
+      body: JSON.stringify(event.target === settings ? { uri: input.value } : { automatic: event.target === automatic, initialize: event.target === initialize }),
     });
     const state = await response.json();
     if (!response.ok) {
@@ -421,19 +490,20 @@ async function configure(event) {
       status.textContent = 'Connection saved. Close all GROWI windows and reopen the app to apply it.';
       return;
     }
-    settings.hidden = retry.hidden = automatic.hidden = true;
+    settings.hidden = retry.hidden = automatic.hidden = initialize.hidden = true;
     status.textContent = 'Starting GROWI…';
   } catch {
     status.textContent = 'Unable to reach the Dopame backend.';
   } finally {
     busy = false;
-    for (const control of [...controls, retry, automatic]) control.disabled = false;
+    for (const control of [...controls, retry, automatic, initialize]) control.disabled = false;
   }
 }
 input.addEventListener('input', () => input.setCustomValidity(''));
 settings.addEventListener('submit', configure);
 retry.addEventListener('click', configure);
 automatic.addEventListener('click', configure);
+initialize.addEventListener('click', configure);
 if (!manage) refresh();
 else if (managedByEnvironment) {
   settings.hidden = true;
@@ -464,7 +534,13 @@ async function configure(req, res) {
       input += part;
       if (input.length > 6000) return send(res, 413, { error: 'The setting is too large.' });
     }
-    const { uri, automatic } = JSON.parse(input);
+    const { uri, automatic, initialize } = JSON.parse(input);
+    if (initialize === true) {
+      if (ready || !bootState.canInitialize || await readMongo()) {
+        return send(res, 409, { error: 'Only the detected uninitialized MongoDB at the GROWI site socket can be initialized here.' });
+      }
+      await initializeSiteReplicaSet();
+    }
     if (uri !== undefined || automatic === true) {
       if (process.env.GROWI_MONGO_URI) {
         return send(res, 409, { error: 'The GROWI_MONGO_URI environment variable controls the connection.' });

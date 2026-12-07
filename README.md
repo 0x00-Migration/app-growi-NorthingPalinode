@@ -14,11 +14,30 @@ GROWI 是支持多人协同编辑的 Markdown 团队维基。此仓库将 GROWI 
 - [Linux 监听适配](src/unix-listen.cjs)让 Bun 中的 GROWI 在 Unix 套接字上监听。后端适配层也处理运行时的垃圾回收和页面启动兼容性。
 - 启动时显示进度，探测现场 MongoDB 并运行上游数据库迁移。连接失败时，启动页会显示原因，并提供连接设置。页面、评论和 GridFS 附件保存在 MongoDB。
 
+应用构建使用上游预编译发布层，Dopame 改动集中在上述适配文件及构建脚本，仓库因此没有应用级 `patches/` 目录。
+
 ## 服务
 
 - **随包携带** GROWI v8.0.13 及其 Linux x86_64 应用依赖。随包附带 OpenSSL 3.5.9 共享库，供 Prisma 使用。[构建脚本](scripts/stage-release.mjs)从公开的 GROWI 容器注册表下载固定应用层并校验 SHA-256。安装和启动无需 Docker。
 - **现场安装** MongoDB 6.0 或以上并配置副本集，单节点即可。开发验证使用 MongoDB 8.0.16。应用依次探测现场提供在 GROWI 数据目录中的 `mongodb-27017.sock`、标准 `/tmp/mongodb-27017.sock` 及 `127.0.0.1:27017`，并读取实际副本集名称。评测端可将 MongoDB 的 Unix Socket 放在 `$XDG_DATA_HOME/acde/apps/growi/mongodb-27017.sock`，默认位于 `~/.local/share/acde/apps/growi/`，授予启动 Dopame 的用户连接权限。应用隔离环境可能有独立的 `/tmp` 和回环网络，现场服务放在应用可读的数据目录时，两边可用同一个 Socket。可在启动页或 **Wiki → Database connection…** 填写 MongoDB URI。省略数据库名时使用 `growi`，副本集需有可写主节点。保存新的连接设置后，关闭所有 GROWI 窗口并重新打开以应用。空数据库用于首次设置，第二轮验收复用同一数据库。
 - **通信** Dopame 为每个窗口提供私有 `3000.sock`。共享 GROWI 服务使用应用数据目录下的 `.runtime/growi.sock`。本次迁移关闭全文搜索，现场无需启动 Elasticsearch。
+
+### 评测机准备单节点 MongoDB
+
+在评测机上以启动 Dopame 的同一用户运行以下命令。使用独立评测数据库目录，并把 Unix Socket 放进 GROWI 的应用数据目录。命令假设本机端口 27017 空闲。
+
+~~~sh
+app_data="${XDG_DATA_HOME:-$HOME/.local/share}/acde/apps/growi"
+mongo_data="${XDG_STATE_HOME:-$HOME/.local/state}/growi-acceptance/mongodb"
+install -d -m 700 "$app_data" "$mongo_data"
+mongod --dbpath "$mongo_data" --logpath "$mongo_data/mongod.log" --fork \
+  --replSet rs0 --bind_ip 127.0.0.1 --port 27017 \
+  --unixSocketPrefix "$app_data" --filePermissions 0700
+mongosh 'mongodb://127.0.0.1:27017/admin?directConnection=true' \
+  --eval 'rs.initiate({_id:"rs0", members:[{_id:0,host:"localhost:27017"}]})'
+~~~
+
+也可在启动 `mongod` 后打开 GROWI，点击 **Initialize single-node replica set** 并等待选出主节点。按钮仅对 GROWI 数据目录现场 Socket 上检测到的未初始化副本集显示。当前服务为 standalone 时，现场需先将其配置为副本集，评论功能使用 MongoDB 事务。通过 TCP 或自定义 URI 使用单节点副本集时，若成员公布的地址无法从应用访问，GROWI 会尝试直连已验证的可写主节点。
 
 ## 安装与首次使用
 
@@ -43,7 +62,7 @@ acdev build
 
 - 本次迁移关闭 Elasticsearch 全文搜索和应用遥测。附件固定存入 MongoDB GridFS。
 - Dopame 窗口通过页面树、Wiki 菜单和正文链接导航。多个窗口共享 GROWI 后端、MongoDB 数据和登录会话。
-- 首次启动需要解压较大的应用归档。关闭所有窗口后，重新打开时会启动后端。关闭当前拥有后端的窗口时，剩余窗口会接管服务，期间可能短暂等待。
+- 首次启动需要解压较大的应用归档，请至少预留约 2 GiB 可用空间，另留出 MongoDB 数据与附件增长空间。关闭所有窗口后，重新打开时会启动后端。关闭当前拥有后端的窗口时，剩余窗口会接管服务，期间可能短暂等待。
 - 支持 Linux x86_64 及能运行 Bun 后端的 Dopame OS。acdev 2.0.7 拒绝这一版后端使用的 `node:child_process`。
 
 ## 核心功能怎么验
@@ -53,7 +72,7 @@ acdev build
 3. **双窗协同。** 打开 `/acceptance/child`，点击 **Open new window** 或 **Wiki → Open another GROWI window** 打开第二窗。在两个窗口分别点击 **Edit wiki page**，在第一窗输入一段唯一文本。第二窗应在刷新或保存前收到文本。
 4. **上传附件并评论。** 在子页编辑器上传 `acceptance.txt` 并保存。下载页面里的附件，比对文件内容。在同一子页发表评论并重新打开，核对附件和评论都可查回。
 
-12 月 5 日公开镜像已实测从应用数据目录的 Unix Socket 自动接入空副本集并创建管理员。用选手指南的 acdev 1.2.3-ces.2 和配套 SDK 构建的同一包也通过两轮父子页、双窗协同、附件、评论和关窗后设置与数据读回。
+12 月 5 日公开镜像已实测从应用数据目录的 Unix Socket 自动接入空副本集并创建管理员。另用选手指南示例的 acdev 1.2.3-ces.2 和对应 SDK 构建，安装该包通过两轮父子页、双窗协同、附件、评论和关窗后设置与数据读回。
 
 第一轮末尾从 **Open user menu → Settings → Other Settings** 打开个人设置并切换到 **Dark**。关闭所有 GROWI 窗口并重开，核对深色主题和已保存内容。第二轮使用同一管理员、数据库和父页面。打开首轮子页面读回正文、附件及评论，再在同一父页新建第二子页，双窗同步未保存草稿，保存后重新下载附件并核对新评论。
 
@@ -67,11 +86,11 @@ acdev build
 
 ## 总管能操作
 
-按核心功能清单在语义树中识别 **User ID**、**Name**、**Email**、**Password** 和 **Create**。点击页面中的 **Create page by path** 打开路径表单，再用 **Create page at this path** 建父子页面，在 **Markdown editor** 中输入并点击 **Save wiki page**。通过 **Open new window** 打开第二窗，在两窗都选择 **Edit wiki page**，比较保存前草稿，再用 **Attachment options → Files**、**Add a comment** 和 **Post comment** 完成附件评论任务。使用验收方提供的文本文件。
+按核心功能清单在语义树中识别 **User ID**、**Name**、**Email**、**Password** 和 **Create**。点击页面中的 **Create page by path** 打开路径表单，再用 **Create page at this path** 建父子页面，在 **Markdown editor** 中输入并点击 **Save wiki page**。通过 **Open new window** 打开第二窗，在两窗都选择 **Edit wiki page**，比较保存前草稿，再用 **Attachment options → Files**、**Add a comment** 和 **Post comment** 完成附件评论任务。使用验收方提供的文本文件。在 **Attachment options** 内也可点 **Import from Downloads**，然后点 **Select acceptance.txt**。应用列出 Downloads 顶层中不超过 32 MiB 的常见文档与图片。系统文件选择框仍可用于其他目录、文件类型或尺寸。
 
 ## 总管能调用
 
-总管可直接调用清单中声明的应用动作。动作使用当前 GROWI 会话及其页面权限。首次安装时请在 GROWI 安装页创建管理员并登录，密码在安装页输入。
+总管可直接调用清单中声明的应用动作。表格中的删改标记描述数据影响，确认框由系统策略和授权状态决定。动作使用当前 GROWI 会话及其页面权限。首次安装时请在 GROWI 安装页创建管理员并登录，密码在安装页输入。
 
 ### 动作与验收数据
 
@@ -106,7 +125,7 @@ acdev action growi attach_text_file_and_comment '{"path":"/action-acceptance/chi
 acdev action growi read_wiki_page '{"path":"/action-acceptance/child"}'
 ~~~
 
-`acdev action` 是开发自测。总管工具发现、真实调用和审批由正式评测环境验证。
+`acdev action` 用于开发自测。在 12 月 5 日公开镜像接入 DeepSeek 后，已实测真实总管读取、一次性允许保存、拒绝后读回原文。正式评测镜像待复验。
 
 ## AI 工具
 
