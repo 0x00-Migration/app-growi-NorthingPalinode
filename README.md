@@ -50,8 +50,10 @@ acdev build
 
 1. **首次设置管理员。** 启动空的 MongoDB 副本集并打开 GROWI。应用能访问现场副本集的 Socket 或 TCP 地址时，空库直接进入安装页。使用其他地址时可从启动页或 **Wiki → Database connection…** 填写 URI。在 GROWI 安装页填写用户 ID、名称、邮箱和密码。创建后进入 Wiki，退出后能用同一凭据登录。
 2. **创建父页面与子页面。** 在原生菜单打开 **Wiki → Create page by path**，填写 `/acceptance` 并选择 **Create page at this path**。输入正文后选择 **Save wiki page**。重复操作创建 `/acceptance/child`。分别保存有区分度的正文，从页面树展开 `/acceptance`，确认可以打开两页并读回正文。
-3. **双窗协同。** 打开 `/acceptance/child`，点击 **Open new window** 或 **Wiki → Open another GROWI window** 打开第二窗。两个窗口都进入编辑模式，在第一窗输入一段唯一文本。第二窗应在刷新或保存前收到文本。
+3. **双窗协同。** 打开 `/acceptance/child`，点击 **Open new window** 或 **Wiki → Open another GROWI window** 打开第二窗。在两个窗口分别点击 **Edit wiki page**，在第一窗输入一段唯一文本。第二窗应在刷新或保存前收到文本。
 4. **上传附件并评论。** 在子页编辑器上传 `acceptance.txt` 并保存。下载页面里的附件，比对文件内容。在同一子页发表评论并重新打开，核对附件和评论都可查回。
+
+完成第一轮后关闭所有 GROWI 窗口。第二轮使用同一管理员、数据库和父页面。打开首轮子页面读回正文、附件及评论，再在同一父页新建第二子页，双窗同步未保存草稿，保存后重新下载附件并核对新评论。
 
 ## 新功能
 
@@ -59,13 +61,11 @@ acdev build
 2. **检查标题结构。** 在同页写入 `# 标题` 与 `### 跳级标题`，再选择 **Wiki → Check heading structure**。应指出 H3 跳过 H2，并可点击定位。审查也会标记重复标题和多余的 H1，并可复制 Markdown 目录。编辑预览或已保存正文均可检查。
 3. **核对附件 SHA-256。** 上传文件到当前页。正文里的附件链接和当前页附件区都可以核对。选择 **Wiki → Verify attachment checksum**，在列表选中文件并计算。显示文件字节数及散列值，可用 `sha256sum acceptance.txt` 对比。校验使用当前账号读取原附件，单文件上限 50 MiB。
 4. **查看页面待办。** 在同一页写入 `- [ ] 发布手册`、`- [x] 审阅手册`、`- [ ] 检查链接` 并保存。选择 **Wiki → Review page tasks** 应显示 2 项待办、1 项完成。可以切换查看全部或仅未完成的任务，也可复制待办 Markdown。点击对应任务，会关闭报告并将焦点移到其正文位置。报告只读取当前页或编辑预览。
-5. **从本地 Markdown 新建页面。** 创建一个 UTF-8 的 `handbook.md`，写入 `# 随手手册` 和一行样例正文。选择 **Wiki → Import Markdown as a page**，选中文件并填入未占用的路径 `/markdown-acceptance`。打开新页，核对标题和正文。选择 **Wiki → Export page as Markdown**，将已保存的正文导出到另一处，打开文件并与原文件比对。支持 `.md` 和 `.markdown`，导入上限为 1 MiB。同名页面保留原有内容。上游已有 Markdown 导出，导出用于交叉验证导入结果。
-
-完成第一轮后关闭所有 GROWI 窗口。第二轮使用同一管理员、数据库和父页面。打开首轮子页面读回正文、附件及评论，再在同一父页新建第二子页，双窗同步未保存草稿，保存后重新下载附件并核对新评论。
+5. **从本地 Markdown 文件导入建页。** 创建一个 UTF-8 的 `handbook.md`，写入 `# 随手手册` 和一行样例正文。选择 **Wiki → Import Markdown as a page**，选中文件并填入未占用的路径 `/markdown-acceptance`。打开新页，核对标题和正文。选择 **Wiki → Export page as Markdown**，将已保存的正文导出到另一处，打开文件并与原文件比对。支持 `.md` 和 `.markdown`，导入上限为 1 MiB。同名页面保留原有内容。上游已有 Markdown 导出，导出用于交叉验证导入结果。
 
 ## 总管能操作
 
-按核心功能清单在语义树中识别 **User ID**、**Name**、**Email**、**Password** 和 **Create**。用 **Create page at this path** 建父子页面，在 **Markdown editor** 中输入并点击 **Save wiki page**。通过 **Open new window** 打开第二窗，比较保存前草稿，再用 **Attachment options**、**Add a comment** 和 **Post comment** 完成附件评论任务。使用验收方提供的文本文件。
+按核心功能清单在语义树中识别 **User ID**、**Name**、**Email**、**Password** 和 **Create**。用 **Create page at this path** 建父子页面，在 **Markdown editor** 中输入并点击 **Save wiki page**。通过 **Open new window** 打开第二窗，在两窗都选择 **Edit wiki page**，比较保存前草稿，再用 **Attachment options**、**Add a comment** 和 **Post comment** 完成附件评论任务。使用验收方提供的文本文件。
 
 ## 总管能调用
 
@@ -75,14 +75,14 @@ acdev build
 
 按表中顺序验证。先打开 GROWI 并登录，使用未占用的路径 `/action-acceptance`。开发机在项目根目录以 acdev 1.2.3 启动 `acdev dev` 后，另开终端执行以下命令。
 
-| 动作 | 对应核心任务 | 测试数据与预期结果 |
-| --- | --- | --- |
-| `create_wiki_page` | 建父页面和子页面 | 先在 `/action-acceptance` 保存 `# Parent`，再在 `/action-acceptance/child` 保存 `# Child`。每次返回对应 `path` 和 `pageId`，页面树中可分别打开两页。 |
-| `open_wiki_page` | 两个窗口协同编辑同一页面 | 打开 `/action-acceptance/child`，设置 `newWindow: true`、`editMode: true`。第二个 GROWI 窗口打开该子页并进入编辑模式。 |
-| `append_to_collaborative_draft` | 两个窗口协同编辑同一页面 | 两个窗口都打开该子页的编辑器，在动作目标窗口追加 `Draft acceptance proof`。返回 `appendedCharacters: 22`，另一窗口在刷新或保存前收到相同文字。 |
-| `save_wiki_page` | 保存协同编辑结果 | 在当前编辑同一子页的窗口保存草稿。返回 `path` 和新修订的 `revisionId`，窗口回到浏览模式。 |
-| `attach_text_file_and_comment` | 上传附件并评论 | 在该子页上传 `acceptance.txt`，内容为 `Attachment acceptance proof`，评论为 `Comment acceptance proof`。返回附件 ID 和 `commentPosted: true`。下载文件应读到相同内容，页面显示该评论。 |
-| `read_wiki_page` | 建父子页面、保存协同修改、上传附件并评论 | 保存协同修改后读取 `/action-acceptance/child`。返回 Markdown、附件列表及评论，应包含样例正文、草稿标记、`acceptance.txt` 和评论。 |
+| 动作 | 会删改数据 | 对应核心任务 | 测试数据与预期结果 |
+| --- | --- | --- | --- |
+| `create_wiki_page` | 否 | 建父页面和子页面 | 先在 `/action-acceptance` 保存 `# Parent`，再在 `/action-acceptance/child` 保存 `# Child`。每次返回对应 `path` 和 `pageId`，页面树中可分别打开两页。 |
+| `open_wiki_page` | 否 | 两个窗口协同编辑同一页面 | 打开 `/action-acceptance/child`，设置 `newWindow: true`、`editMode: true`。第二个 GROWI 窗口打开该子页并进入编辑模式。 |
+| `append_to_collaborative_draft` | 否 | 两个窗口协同编辑同一页面 | 两个窗口都打开该子页的编辑器，在动作目标窗口追加 `Draft acceptance proof`。返回 `appendedCharacters: 22`，另一窗口在刷新或保存前收到相同文字。 |
+| `save_wiki_page` | 是（覆盖页面修订） | 保存协同编辑结果 | 在当前编辑同一子页的窗口保存草稿。返回 `path` 和新修订的 `revisionId`，窗口回到浏览模式。 |
+| `attach_text_file_and_comment` | 否 | 上传附件并评论 | 在该子页上传 `acceptance.txt`，内容为 `Attachment acceptance proof`，评论为 `Comment acceptance proof`。返回附件 ID 和 `commentPosted: true`。下载文件应读到相同内容，页面显示该评论。 |
+| `read_wiki_page` | 否 | 建父子页面、保存协同修改、上传附件并评论 | 保存协同修改后读取 `/action-acceptance/child`。返回 Markdown、附件列表及评论，应包含样例正文、草稿标记、`acceptance.txt` 和评论。 |
 
 ~~~sh
 acdev action growi create_wiki_page '{"path":"/action-acceptance","markdown":"# Parent"}'
@@ -96,7 +96,7 @@ acdev action growi open_wiki_page '{"path":"/action-acceptance/child","editMode"
 acdev action growi append_to_collaborative_draft '{"path":"/action-acceptance/child","markdown":"Draft acceptance proof"}'
 ~~~
 
-同步后调用 `save_wiki_page`。收到新修订 ID 后，继续上传附件、评论并读取子页。
+同步后调用 `save_wiki_page`。若总管弹出写入授权，允许后等待动作返回新修订 ID。然后上传附件、评论并读取子页。
 
 ~~~sh
 acdev action growi save_wiki_page '{"path":"/action-acceptance/child"}'

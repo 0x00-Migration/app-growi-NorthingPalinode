@@ -90,6 +90,7 @@ const names = {
   '[data-testid="grw-page-create-button"] .btn-group > button': 'Create page',
   '[data-testid="row-create-page-under-below"] input[type="text"]': 'New page path',
   '[data-testid="btn-create-page-under-below"]': 'Create page at this path',
+  '#grw-page-editor-mode-manager [data-testid="editor-button"]': 'Edit wiki page',
   '[data-testid="page-editor"] .cm-content[contenteditable="true"]': 'Markdown editor',
   '[data-testid="page-editor"] button[class*="btn-attachment-toggle"]': 'Attachment options',
   '[data-testid="save-page-btn"]': 'Save wiki page',
@@ -150,13 +151,15 @@ function nameControls() {
 nameControls();
 let framePending = false;
 new MutationObserver(records => {
-  if (framePending || records.every(record => record.target.nodeType === 1 && record.target.closest('.cm-content'))) return;
+  if (framePending || records.every(record =>
+    record.type === 'childList' && record.target.nodeType === 1 && record.target.closest('.cm-content')
+  )) return;
   framePending = true;
   requestAnimationFrame(() => {
     framePending = false;
     nameControls();
   });
-}).observe(document.body, { childList: true, subtree: true });
+}).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable'] });
 
 import('acde:actions').then(
   ({ actions }) => registerWikiActions(actions, openWiki, showStatus),
