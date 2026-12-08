@@ -222,6 +222,52 @@ try {
   await rm(extraction, { force: true, recursive: true });
 }
 
+const zlibPackage = 'zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb';
+const zlibHash = '8c27c342230503b73dfde629642c3b352e87b554e06d60cf58772f236a305ceb';
+const zlibDeb = join(root, 'node_modules', zlibPackage);
+if (!await matches(zlibDeb, zlibHash)) {
+  const temporary = join(root, 'node_modules', zlibPackage + '.' + process.pid);
+  try {
+    const sources = [
+      'https://deb.debian.org/debian/pool/main/z/zlib/' + encodeURIComponent(zlibPackage),
+      'https://snapshot.debian.org/file/d2eca18b98f94b9179c90e09da4760a27ad1e107',
+    ];
+    for (const [index, source] of sources.entries()) {
+      try {
+        await retryDownload(temporary, async () => {
+          const response = requireResponse(await fetch(source, {
+            signal: AbortSignal.timeout(60_000),
+          }), 'zlib dependency download');
+          await writeFile(temporary, Buffer.from(await response.arrayBuffer()));
+        });
+        if (!await matches(temporary, zlibHash)) throw new Error('zlib package does not match the pinned SHA-256.');
+        break;
+      } catch (error) {
+        if (index === sources.length - 1) throw error;
+        console.warn(error.message + ' Trying the Debian archive.');
+      }
+    }
+    await rename(temporary, zlibDeb);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+const zlibExtraction = await mkdtemp(join(root, 'node_modules', 'growi-zlib-'));
+try {
+  const payload = spawnSync('ar', ['p', zlibDeb, 'data.tar.xz'], { maxBuffer: 8 * 1024 * 1024 });
+  if (payload.status !== 0) throw payload.error || new Error('Could not read the zlib package.');
+  const files = [
+    './usr/lib/x86_64-linux-gnu/libz.so.1.3.1',
+    './usr/share/doc/zlib1g/copyright',
+  ];
+  const unpack = spawnSync('tar', ['-xJf', '-', '-C', zlibExtraction, ...files], { input: payload.stdout });
+  if (unpack.status !== 0) throw unpack.error || new Error('Could not extract zlib.');
+  await copyFile(join(zlibExtraction, 'usr/lib/x86_64-linux-gnu/libz.so.1.3.1'), join(opensslDir, 'libz.so.1'));
+  await copyFile(join(zlibExtraction, 'usr/share/doc/zlib1g/copyright'), join(opensslDir, 'zlib-copyright'));
+} finally {
+  await rm(zlibExtraction, { force: true, recursive: true });
+}
+
 const publicDir = join(assets, 'web');
 await mkdir(publicDir, { recursive: true });
 await copyFile(join(root, 'src', 'window.js'), join(publicDir, 'dopame-window.js'));

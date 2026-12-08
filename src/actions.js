@@ -89,18 +89,22 @@ function visibleEditor() {
 async function openEditor(page, signal) {
   let view = visibleEditor();
   if (view) return view;
-  const edit = document.querySelector('#grw-page-editor-mode-manager [data-testid="editor-button"]');
-  if (!edit || edit.disabled || edit.classList.contains('disabled')) return undefined;
-  signal.throwIfAborted();
-  if (!edit.classList.contains('active')) edit.click();
-  const deadline = Date.now() + 6500;
+  const deadline = Date.now() + 45000;
+  let clicked = false;
   while (Date.now() < deadline && isCurrentPage(page)) {
     signal.throwIfAborted();
     view = visibleEditor();
     if (view) return view;
-    await new Promise(resolve => setTimeout(resolve, 100));
+    const edit = document.querySelector('#grw-page-editor-mode-manager [data-testid="editor-button"]');
+    if (edit && !edit.disabled && !edit.classList.contains('disabled')) {
+      if (!edit.classList.contains('active') && !clicked) {
+        edit.click();
+        clicked = true;
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 150));
   }
-  return undefined;
+  return visibleEditor();
 }
 
 function addAction(actions, name, handler) {
@@ -141,7 +145,7 @@ export function registerWikiActions(actions, openWiki, showStatus) {
     const destination = path.split('/').map(encodeURIComponent).join('/') + (editMode ? '#edit' : '');
     if (newWindow) {
       // GROWI's editor rewrites the URL to its page ID. Open that URL directly in the new window.
-      await openWiki(editMode ? '/' + page._id + '#edit' : destination);
+      await openWiki(editMode ? '/' + page._id + '#edit' : destination, signal);
     } else if (isCurrentPage(page)) {
       if (editMode && !await openEditor(page, signal)) {
         return error('editor_not_open', 'The page is open, but its editor is unavailable.');
@@ -219,14 +223,25 @@ export function registerWikiActions(actions, openWiki, showStatus) {
     try {
       // Use GROWI's own save handler so it keeps revision checks and the editor lifecycle.
       saveButton.click();
-      const deadline = Date.now() + 8000;
+      const deadline = Date.now() + 30000;
+      let lastPoll = 0;
       while (Date.now() < deadline && isCurrentPage(page)) {
         signal.throwIfAborted();
-        if (!visibleEditor()) {
+        const editorClosed = !visibleEditor();
+        const now = Date.now();
+        if (editorClosed || now - lastPoll >= 600) {
+          lastPoll = now;
           const savedPage = await getWikiPage(path, signal);
           const revision = savedPage?.revision;
           if (savedPage?._id === page._id && mongoId.test(revision?._id || '') &&
               revision._id !== previousRevisionId && revision.body === markdown) {
+            if (!editorClosed) {
+              const settle = Date.now() + 3000;
+              while (Date.now() < settle && visibleEditor()) {
+                signal.throwIfAborted();
+                await new Promise(resolve => setTimeout(resolve, 150));
+              }
+            }
             return { ok: true, output: { path, revisionId: revision._id } };
           }
         }

@@ -10,7 +10,7 @@ GROWI 是支持多人协同编辑的 Markdown 团队维基。此仓库将 GROWI 
 ## 改了什么
 
 - [应用配置](acde.config.jsonc)声明多窗口。[窗口适配层](src/window.js)增加 Wiki 菜单和页面里的 **Create page by path**、**Open new window** 按钮，从当前页面打开一个新的 Dopame 窗口。
-- [后端适配层](src/server.js)在应用数据目录里启动共享的上游 Express、Next.js 和 Yjs，并自动为 Prisma 补充随包 OpenSSL 与 NixOS `nix-ld` 共享库路径（如 `libz.so.1`）。Dopame 的同源 HTTP 和 WebSocket 走各自的私有套接字，协同会话共用 GROWI 服务。
+- [后端适配层](src/server.js)在应用数据目录里启动共享的上游 Express、Next.js 和 Yjs，并由随包目录提供 OpenSSL 3.5.9 与 `libz.so.1`（供 Prisma 引擎使用，不依赖宿主机额外库路径）。Dopame 的同源 HTTP 和 WebSocket 走各自的私有套接字，协同会话共用 GROWI 服务。
 - [Linux 监听适配](src/unix-listen.cjs)让 Bun 中的 GROWI 在 Unix 套接字上监听。后端适配层也处理运行时的垃圾回收和页面启动兼容性。
 - 启动时显示进度，探测现场 MongoDB 并运行上游数据库迁移。连接失败时，启动页会显示原因，并提供连接设置。页面、评论和 GridFS 附件保存在 MongoDB。
 
@@ -18,7 +18,7 @@ GROWI 是支持多人协同编辑的 Markdown 团队维基。此仓库将 GROWI 
 
 ## 服务
 
-- **随包携带** GROWI v8.0.13 及其 Linux x86_64 应用依赖。随包附带 OpenSSL 3.5.9 共享库，供 Prisma 使用。[构建脚本](scripts/stage-release.mjs)从公开的 GROWI 容器注册表下载固定应用层并校验 SHA-256。安装和启动无需 Docker。
+- **随包携带** GROWI v8.0.13 及其 Linux x86_64 应用依赖。随包附带固定 SHA-256 的 Debian OpenSSL 3.5.9 与 `zlib1g`（`libz.so.1`）共享库，供 Prisma 使用。[构建脚本](scripts/stage-release.mjs)从公开的 GROWI 容器注册表下载固定应用层并校验 SHA-256。安装和启动无需 Docker。
 - **现场安装（硬性要求）** MongoDB 6.0 或以上并配置副本集（单节点即可；验证使用 MongoDB 8.0.16）。**硬性要求：在 Dopame OS 正式沙箱环境下，现场 MongoDB 必须通过 `--unixSocketPrefix` 将 Unix Socket 放入 GROWI 的应用数据目录 `$XDG_DATA_HOME/acde/apps/growi/mongodb-27017.sock`**（默认 `~/.local/share/acde/apps/growi/mongodb-27017.sock`，并授予启动 Dopame 的用户读写权限）。原因：Dopame 应用沙箱启用了独立网络命名空间（`--unshare-net`）和独立 `/tmp`（`--tmpfs /tmp`），已在公开镜像真实 GROWI 窗口实测确认——仅开 TCP（`127.0.0.1:27017`）或仅放宿主机 `/tmp/mongodb-27017.sock` 均无法从沙箱内连通，只有放入应用数据目录的 Socket 可达。非沙箱开发态下，应用仍会顺次兼容探测应用数据目录 Socket、`/tmp/mongodb-27017.sock` 与 `127.0.0.1:27017`，也可在启动页或 **Wiki → Database connection…** 填写自定义 URI（默认库名 `growi`）。保存新连接后，关闭所有 GROWI 窗口并重开生效。空库用于首次设置，第二轮验收复用同一数据库。
 - **通信** Dopame 为每个窗口提供私有 `3000.sock`。共享 GROWI 服务使用应用数据目录下的 `.runtime/growi.sock`。本次迁移关闭全文搜索，现场无需启动 Elasticsearch。
 
@@ -41,13 +41,14 @@ mongosh 'mongodb://127.0.0.1:27017/admin?directConnection=true' \
 
 ## 安装与首次使用
 
-1. 使用赛事重建的 Linux x86_64 安装包。自测时也可使用同一提交的 Actions 构建产物。包内有 `package.json`、`web/` 和 `backend/`。
-2. 需要手动放置包时，用文件管理器解压并显示隐藏目录，将包目录命名为 `growi`，放入主目录下的 `.local/share/acde/packages/`。最终路径为 `~/.local/share/acde/packages/growi/package.json`。已由评测环境安装的包可以直接打开。
-3. 在 Dopame 的「应用」列表打开 **GROWI**。首次启动会展开内置运行文件并迁移数据库。现场 MongoDB 可用时，空库会进入 **Create an initial account**。在安装页填写用户 ID、名称、邮箱与密码。
+1. **先准备现场 MongoDB（Dopame 沙箱硬性前置）**：由于 Dopame OS 正式沙箱启用 `--unshare-net` 与独立 `/tmp`，沙箱内无法连到宿主机 `127.0.0.1:27017` 或 `/tmp/mongodb-27017.sock`。请先按上方 [评测机准备单节点 MongoDB](#评测机准备单节点-mongodb) 命令启动带 `--replSet rs0 --unixSocketPrefix "$XDG_DATA_HOME/acde/apps/growi"` 的单节点 MongoDB（若未初始化副本集，可在 GROWI 启动页直接点击 **Initialize single-node replica set**）。
+2. 使用赛事重建的 Linux x86_64 安装包。自测时也可使用同一提交的 Actions 构建产物。包内有 `package.json`、`web/` 和 `backend/`。
+3. 需要手动放置包时，用文件管理器解压并显示隐藏目录，将包目录命名为 `growi`，放入主目录下的 `.local/share/acde/packages/`。最终路径为 `~/.local/share/acde/packages/growi/package.json`。已由评测环境安装的包可以直接打开。
+4. 在 Dopame 的「应用」列表打开 **GROWI**。首次启动会展开内置运行文件并迁移数据库。现场 MongoDB 可用时，空库会进入 **Create an initial account**。在安装页填写用户 ID、名称、邮箱与密码。
 
 ## 构建
 
-在 Linux x86_64 上准备 Bun 1.4.5、`acdev 1.2.3`、Git、GNU tar、xz、binutils（`ar`）和 util-linux。构建联网获取并校验固定的 GROWI 应用层及 Debian OpenSSL 包。Docker Hub 临时错误会重试，失败后改用 1ms 镜像，两个来源都校验同一个固定 SHA-256。Debian 主源不可用时改用归档。应用层及共享库归入后端包。
+在 Linux x86_64 上准备 Bun 1.4.5、`acdev 1.2.3`、Git、GNU tar、xz、binutils（`ar`）和 util-linux。构建联网获取并校验固定的 GROWI 应用层及 Debian OpenSSL / `zlib1g` 包。Docker Hub 临时错误会重试，失败后改用 1ms 镜像，两个来源都校验同一个固定 SHA-256。Debian 主源不可用时改用归档。应用层及共享库归入后端包。
 
 ~~~sh
 git submodule update --init --recursive

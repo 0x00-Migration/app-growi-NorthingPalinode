@@ -25,8 +25,19 @@ function showStatus(message) {
   status.textContent = message;
 }
 
-function openWiki(path = location.pathname + location.hash) {
-  return open('growi', { kind: 'open-wiki-page', path }, { newWindow: true });
+async function openWiki(path = location.pathname + location.hash, signal) {
+  const readyToken = 'gw' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  await open('growi', { kind: 'open-wiki-page', path, readyToken }, { newWindow: true });
+  if (!signal) return;
+  const deadline = Date.now() + 90000;
+  while (Date.now() < deadline) {
+    signal.throwIfAborted();
+    try {
+      const res = await fetch('/__dopame/window-ready?token=' + encodeURIComponent(readyToken), { cache: 'no-store', signal });
+      if (res.status === 204) return;
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, 350));
+  }
 }
 
 function openAnotherWindow() {
@@ -75,10 +86,55 @@ self.setMenus([{
   ],
 }]);
 
-self.on('request', request => {
+let actionsRegistered = Promise.resolve();
+let pendingNavigation = false;
+const readyTokenPattern = /^[A-Za-z0-9_-]{8,80}$/;
+
+function persistReadyToken(readyToken, targetPath) {
+  if (typeof readyToken !== 'string' || !readyTokenPattern.test(readyToken)) return;
+  try {
+    sessionStorage.setItem('dopame-growi-ready-token', readyToken);
+    sessionStorage.setItem('dopame-growi-ready-target', targetPath.split('#')[0]);
+  } catch {}
+}
+
+async function signalWindowReady(tok) {
+  if (typeof tok !== 'string' || !readyTokenPattern.test(tok)) return;
+  try {
+    sessionStorage.removeItem('dopame-growi-ready-token');
+    sessionStorage.removeItem('dopame-growi-ready-target');
+    await actionsRegistered;
+    await fetch('/__dopame/window-ready?token=' + encodeURIComponent(tok), { method: 'POST', cache: 'no-store' });
+  } catch {}
+}
+
+self.on('request', async request => {
   const path = request.path;
-  if (request.kind === 'open-wiki-page' && typeof path === 'string' && path.startsWith('/') && !path.startsWith('//') &&
-      !path.includes('\\') && path !== location.pathname + location.hash) location.assign(path);
+  const readyToken = request.readyToken;
+  if (request.kind !== 'open-wiki-page' || typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') ||
+      path.includes('\\')) return;
+  if (path !== location.pathname + location.hash) {
+    pendingNavigation = true;
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline && !window.next?.router?.push) {
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    if (window.next?.router?.push) {
+      try {
+        await window.next.router.push(path);
+        pendingNavigation = false;
+      } catch {
+        persistReadyToken(readyToken, path);
+        location.assign(path);
+        return;
+      }
+    } else {
+      persistReadyToken(readyToken, path);
+      location.assign(path);
+      return;
+    }
+  }
+  await signalWindowReady(readyToken);
 });
 
 const names = {
@@ -182,7 +238,17 @@ function afterPageLoad() {
 if (document.readyState === 'complete') afterPageLoad();
 else window.addEventListener('load', afterPageLoad, { once: true });
 
-import('acde:actions').then(
+actionsRegistered = import('acde:actions').then(
   ({ actions }) => registerWikiActions(actions, openWiki, showStatus),
   () => {}, // The base app still runs on older Dopame OS images.
 );
+actionsRegistered.then(() => {
+  if (pendingNavigation) return;
+  try {
+    const tok = sessionStorage.getItem('dopame-growi-ready-token');
+    const target = sessionStorage.getItem('dopame-growi-ready-target');
+    if (tok && readyTokenPattern.test(tok) && (!target || location.pathname === target)) {
+      signalWindowReady(tok);
+    }
+  } catch {}
+});

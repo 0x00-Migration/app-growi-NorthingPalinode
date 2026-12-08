@@ -700,6 +700,27 @@ function needsInstaller() {
 }
 
 const server = createServer(async (req, res) => {
+  if (req.url?.startsWith('/__dopame/window-ready?')) {
+    const parsed = new URL(req.url, 'http://acde.local');
+    const token = parsed.searchParams.get('token') || '';
+    if (!/^[A-Za-z0-9_-]{8,80}$/.test(token)) {
+      res.writeHead(400, { 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+    const marker = join(runtime, 'ready-' + token);
+    if (req.method === 'POST') {
+      await mkdir(runtime, { recursive: true, mode: 0o700 });
+      await writeFile(marker, '1', { mode: 0o600 });
+      res.writeHead(204, { 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+    if (req.method === 'GET') {
+      const ok = existsSync(marker);
+      if (ok) await rm(marker, { force: true }).catch(() => {});
+      res.writeHead(ok ? 204 : 404, { 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+  }
   if (req.url === settingsPath && req.method === 'GET') {
     return send(res, 200, startupPage(true), 'text/html; charset=utf-8');
   }
