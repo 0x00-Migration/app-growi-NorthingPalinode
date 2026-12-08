@@ -22,6 +22,9 @@
       "growi"
     ]
   },
+  "optional": [
+    "fs"
+  ],
   "backend": {
     "entry": "src/server.js",
     "port": 3000,
@@ -326,6 +329,7 @@
         "additionalProperties": false
       },
       "annotations": {
+        "readOnly": true,
         "destructive": false,
         "toolRisk": "readOnly"
       }

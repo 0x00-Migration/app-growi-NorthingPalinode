@@ -28,7 +28,7 @@ const siteMongoUri = 'mongodb://' + encodeURIComponent(siteMongoSocket) + '/grow
 const defaultMongo = 'mongodb://127.0.0.1:27017/growi';
 const settingsPath = '/__dopame/database';
 const takeoverWaitMs = 8000;
-const startupHandoffWaitMs = 60_000;
+const startupHandoffWaitMs = 180_000;
 let sawReady = false;
 let configuring = false;
 let ownsRuntime = false;
@@ -257,7 +257,7 @@ async function resolveMongo(configured, addresses, inspect = () => false) {
       }
     }
   }
-  throw failure || new DatabaseError('MongoDB is unavailable. The site socket, standard local socket and port 27017 did not respond.');
+  throw failure || new DatabaseError(`MongoDB is unavailable from the Dopame sandbox. Host 127.0.0.1:27017 and host /tmp/mongodb-27017.sock are isolated by the sandbox; place the MongoDB Unix socket inside GROWI's app data directory (${siteMongoSocket}) using --unixSocketPrefix and --replSet.`);
 }
 
 async function initializeSiteReplicaSet() {
@@ -315,7 +315,7 @@ async function startOwner() {
     });
     const addresses = configured ? [] : await localMongoCandidates();
     if (!configured && !addresses.length) {
-      bootState = { phase: 'database', detail: 'MongoDB is unavailable. The site socket, standard local socket and port 27017 did not respond.' };
+      bootState = { phase: 'database', detail: `MongoDB is unavailable from the Dopame sandbox. Host 127.0.0.1:27017 and host /tmp/mongodb-27017.sock are isolated by the sandbox; place the MongoDB Unix socket inside GROWI's app data directory (${siteMongoSocket}) using --unixSocketPrefix and --replSet.` };
       return;
     }
     bootState = { phase: 'starting', detail: 'Preparing GROWI… The first launch extracts the bundled wiki.' };
@@ -327,7 +327,7 @@ async function startOwner() {
 
     const env = {
       ...process.env,
-      LD_LIBRARY_PATH: [join(assets, 'openssl'), process.env.LD_LIBRARY_PATH].filter(Boolean).join(':'),
+      LD_LIBRARY_PATH: [join(assets, 'openssl'), existsSync('/run/current-system/sw/share/nix-ld/lib') ? '/run/current-system/sw/share/nix-ld/lib' : '', process.env.LD_LIBRARY_PATH].filter(Boolean).join(':'),
       NODE_ENV: 'production',
       PORT: String(port),
       APP_SITE_URL: 'http://acde.local',
@@ -406,7 +406,7 @@ button:focus-visible,input:focus-visible{outline:3px solid #3a70c8;outline-offse
 <label for="uri">MongoDB connection URI</label>
 <input id="uri" type="password" autocomplete="off" spellcheck="false" required placeholder="${defaultMongo}" aria-describedby="mongo-hint">
 <button id="reveal" type="button" aria-controls="uri" aria-pressed="false">Show connection URI</button>
-<p id="mongo-hint">GROWI tries the site and standard MongoDB Unix sockets, then <code>${defaultMongo}</code>. The default database is <code>growi</code>.</p>
+<p id="mongo-hint"><strong>Required in Dopame OS sandbox:</strong> start MongoDB with <code>--replSet</code> and place its Unix socket inside GROWI’s app data directory (<code>${siteMongoSocket}</code>) via <code>--unixSocketPrefix</code>. Host <code>127.0.0.1:27017</code> and host <code>/tmp/mongodb-27017.sock</code> are isolated by the sandbox. The default database is <code>growi</code>.</p>
 <button type="submit">${manage ? 'Save connection' : 'Connect to MongoDB'}</button>
 </form>
 <button id="retry" type="button" hidden>Retry startup</button>
