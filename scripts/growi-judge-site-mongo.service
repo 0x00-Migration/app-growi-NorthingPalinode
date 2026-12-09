@@ -1,0 +1,13 @@
+[Unit]
+Description=GROWI isolated evaluator: site-provided MongoDB 8.0.16 (not bundled)
+
+[Service]
+Type=simple
+UMask=0077
+ExecStart=%h/.local/state/growi-judge-mongo/mongod --dbpath %h/.local/state/growi-judge-mongo/db --replSet rs0 --bind_ip 127.0.0.1 --port 27017 --unixSocketPrefix %h/.local/share/acde/apps/growi --filePermissions 0700 --wiredTigerCacheSizeGB 0.25
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target

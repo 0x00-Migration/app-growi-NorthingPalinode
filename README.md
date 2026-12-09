@@ -31,24 +31,44 @@ GROWI 是支持多人协同编辑的 Markdown 团队维基。此仓库将 GROWI 
 
 ### 评测机准备单节点 MongoDB
 
-**硬性要求**：在评测机上必须以启动 Dopame 的同一用户运行以下命令，使用 `--unixSocketPrefix "$app_data"` 将 MongoDB Unix Socket 放入 GROWI 应用数据目录（仅开 TCP 或只用 `/tmp` Socket 在 Dopame 沙箱内均不可达）。命令假设本机端口 27017 空闲。
+**先决定是否需要安装。** 项目 SH-036 把 MongoDB 列为现场依赖，GROWI 包不含 `mongod`，也不下载数据库。若现场已有可写副本集，向管理员取得**从应用可达**、授权访问 `growi` 库的 URI，在启动页或 **Wiki → Database connection…** 设置；不要初始化或覆盖已有数据库。只有需要从空的、单用户、隔离评测客机复现时，才执行以下步骤。公开镜像初装没有 MongoDB，单装 GROWI 会显示连接诊断，**不是免前置安装**。
 
-~~~sh
-app_data="${XDG_DATA_HOME:-$HOME/.local/share}/acde/apps/growi"
-mongo_data="${XDG_STATE_HOME:-$HOME/.local/state}/growi-acceptance/mongodb"
-install -d -m 700 "$app_data" "$mongo_data"
-mongod --dbpath "$mongo_data" --logpath "$mongo_data/mongod.log" --fork \
-  --replSet rs0 --bind_ip 127.0.0.1 --port 27017 \
-  --unixSocketPrefix "$app_data" --filePermissions 0700
-mongosh 'mongodb://127.0.0.1:27017/admin?directConnection=true' \
-  --eval 'rs.initiate({_id:"rs0", members:[{_id:0,host:"localhost:27017"}]})'
-~~~
+**准备清单**：Linux x86_64；以登录 Dopame 桌面的普通账号运行（公开镜像为 `tester`），不使用 root 启动数据库；同一账号需能写应用数据及数据库目录；默认路径下的 `27017` 与应用内的 MongoDB socket 未被占用。为应用展开及数据库、索引、附件预留至少数 GiB **持久磁盘**，不要放在 `/tmp` 或内存盘。以下示例使用默认 XDG 路径、Bash、systemd 用户服务和实测的 MongoDB Community 8.0.16。默认设置只适用于无其他用户/不可信进程的隔离评测机；**本地其他进程仍可连接 loopback**。共享机器由管理员使用已启用访问控制的现有服务和授权凭据，不照搬此样例，不关闭认证、不对外开放端口，不改 Dopame 沙箱。
 
-也可在启动 `mongod` 后打开 GROWI，点击 **Initialize single-node replica set** 并等待选出主节点。按钮仅对 GROWI 数据目录现场 Socket 上检测到的未初始化副本集显示。当前服务为 standalone 时，现场需先将其配置为副本集，评论功能使用 MongoDB 事务。通过 TCP 或自定义 URI 使用单节点副本集时，若成员公布的地址无法从应用访问，GROWI 会尝试直连已验证的可写主节点。
+1. **取得数据服务，不需要 Docker 或 mongosh。** 在可联网的构建机或评测机取 [MongoDB 官方 Linux x86_64 Ubuntu 24.04 发行包](https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2404-8.0.16.tgz)，与[官方校验值](https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2404-8.0.16.tgz.sha256)比对。在只读/离线评测网络，可以从经校验的包中仅把 `bin/mongod` 交给现场管理员，不把它放进 GROWI 应用包。
+
+   ~~~sh
+   archive=mongodb-linux-x86_64-ubuntu2404-8.0.16.tgz
+   printf '%s  %s\n' 7d67c164da52d31ec144778b40ec9ab6bdaa0c250be020b44dacdcf91a7de3c0 "$archive" | sha256sum -c -
+   # 在新的空目录中执行。这里仅解出服务程序，不改主机库或系统软件包。
+   tar xzf "$archive" mongodb-linux-x86_64-ubuntu2404-8.0.16/bin/mongod
+   ~~~
+
+2. **现场显式配置一次，之后随桌面账号登录启动。** 把上述程序放为评测账号的 `~/Downloads/mongod-8.0.16`。从该账号的已登录桌面终端，在本仓库根目录运行下列命令。离线时只需把 [准备脚本](scripts/judge-site-mongo.sh) 和 [示例服务文件](scripts/growi-judge-site-mongo.service) 放在同一目录，再执行脚本即可。无需 sudo。脚本会拒绝错误的文件 SHA、已被占用的端口/socket、不相关的既有数据库目录/服务及非默认 XDG 环境，**不会代替系统修改权限、重配现有实例或初始化副本集**。
+
+   ~~~sh
+   bash scripts/judge-site-mongo.sh --isolated-guest "$HOME/Downloads/mongod-8.0.16"
+   systemctl --user is-enabled growi-judge-site-mongo.service   # enabled
+   systemctl --user is-active growi-judge-site-mongo.service    # active
+   stat -c '%U %a %F %n' "$HOME/.local/share/acde/apps/growi/mongodb-27017.sock"
+   ~~~
+
+   正常结果为桌面账号（如 `tester`）拥有的 **0700 Unix socket**。示例以普通用户前台运行 `mongod`，由用户级 systemd 管理；监听 `127.0.0.1:27017`，参数 `--replSet rs0 --unixSocketPrefix %h/.local/share/acde/apps/growi --filePermissions 0700`；库文件放在 `~/.local/state/growi-judge-mongo/db`。非默认 XDG 路径需由现场管理员同时对齐应用数据目录、服务 socket 前缀和持久数据库目录，不能只改其中之一。
+
+3. **从可连到可写。** 打开 GROWI。若服务晚于应用才启动，等待自动重试或点 **Retry startup**。仅对专用空副本集，点击 **Initialize single-node replica set** 一次。已有可写主节点时不应出现该按钮。等待数据库迁移完成，显示 **Create an initial account**（首次）或已安装的 Wiki。不要把 `active` 或“socket 存在”当成副本集可写。现场若已安装 `mongosh`，单用户隔离示例也可在客机终端只读确认：`mongosh --quiet 'mongodb://127.0.0.1:27017/admin?directConnection=true' --eval 'const h=db.hello(); printjson({set:h.setName,writable:h.isWritablePrimary})'`，预期 `set: "rs0"`、`writable: true`。已有受控实例请使用管理员批准的身份，不要将凭据上传到 README、证据或总管聊天。后端会验证主节点才执行迁移；实际保存并读回页面和评论，是应用侧的检查。
+
+4. **关窗和整机重启。** 不删除或重建 `db`，也不再次运行初始化。重启 VM 并登录**同一**桌面账号，重新做步骤 2 的只读检查，再打开 GROWI。刚登录时 systemd 可能已显示 active，但 socket 仍在创建；请等待 socket 出现及可写 primary 就绪，不要重复初始化。原账号、父子页、主题、附件和评论应仍在。示例服务随该用户会话启动，不承诺登录前已运行。要暂停复验可 `systemctl --user stop growi-judge-site-mongo.service`；若不再希望自动启动，`systemctl --user disable --now growi-judge-site-mongo.service`，均不会删除数据。
+
+| 现象 | 检查与处理 |
+| --- | --- |
+| 没有本地 MongoDB / access denied | 对照启动页的**完整** socket 路径，检查 `stat`、目录所有者和普通账号。应用网络隔离，宿主 `localhost` 和宿主 `/tmp` 都不是该应用的连接入口。不要 chmod 777 或关闭沙箱。 |
+| standalone、无主节点、账号被拒绝 | 确认是副本集且已选出可写 PRIMARY；对已有库核对 URI、TLS、认证库和授权。不要向无关实例发 `rs.initiate()`。 |
+| 服务启动失败 / 重启后仍等待 | `systemctl --user status growi-judge-site-mongo.service`、`journalctl --user -u growi-judge-site-mongo.service -b --no-pager -n 40`、`df -h "$HOME"`。先查端口冲突、磁盘空间或二进制/库不匹配；不要删用户原库。 |
+
 
 ## 安装与首次使用
 
-1. **先准备现场 MongoDB（Dopame 沙箱硬性前置）**：由于 Dopame OS 正式沙箱启用 `--unshare-net` 与独立 `/tmp`，沙箱内无法连到宿主机 `127.0.0.1:27017` 或 `/tmp/mongodb-27017.sock`。请先按上方 [评测机准备单节点 MongoDB](#评测机准备单节点-mongodb) 命令启动带 `--replSet rs0 --unixSocketPrefix "$XDG_DATA_HOME/acde/apps/growi"` 的单节点 MongoDB（若未初始化副本集，可在 GROWI 启动页直接点击 **Initialize single-node replica set**）。
+1. **先确认现场数据库。** 按[评测机准备单节点 MongoDB](#评测机准备单节点-mongodb)校验可达 socket 与副本集主节点，或设置管理员提供的合法 URI。
 2. 使用赛事重建的 Linux x86_64 安装包。自测时也可使用同一提交的 Actions 构建产物。包内有 `package.json`、`web/` 和 `backend/`。
 3. 需要手动放置包时，用文件管理器解压并显示隐藏目录，将包目录命名为 `growi`，放入主目录下的 `.local/share/acde/packages/`。最终路径为 `~/.local/share/acde/packages/growi/package.json`。已由评测环境安装的包可以直接打开。
 4. 在 Dopame 的「应用」列表打开 **GROWI**。首次启动会展开内置运行文件并迁移数据库。现场 MongoDB 可用时，空库会进入 **Create an initial account**。在安装页填写用户 ID、名称、邮箱与密码。
@@ -96,7 +116,16 @@ acdev build
 
 ## 总管能操作
 
-按核心功能清单在语义树中识别 **User ID**、**Name**、**Email**、**Password** 和 **Create**。点击页面中的 **Create page by path** 打开路径表单，再用 **Create page at this path** 建父子页面，在 **Markdown editor** 中输入并点击 **Save wiki page**。通过 **Open new window** 打开第二窗，在两窗都选择 **Edit wiki page**，比较保存前草稿，再用 **Attachment options → Files**、**Add a comment** 和 **Post comment** 完成附件评论任务。使用验收方提供的文本文件。在 **Attachment options** 内也可点 **Import from Downloads**，然后点 **Select acceptance.txt**。应用列出 Downloads 顶层中不超过 32 MiB 的常见文档与图片。系统文件选择框仍可用于其他目录、文件类型或尺寸。
+这一项走**真实窗口的语义树**，与下节直接调用 Actions 的 +15 分开。请在有可用总管服务的验收账号里要求总管只用页面控件完成下表；不要输入真实密码到总管聊天。新装时可由评测人员在安装页安全填入一次性密码，若采用人工交接应单独标明。
+
+| 核心任务 | 具名控件复验步骤与验收点 |
+| --- | --- |
+| 创建首位管理员 | 在首次安装页填写 **User ID / Name / Email / Password**，点击 **Create**；等待 Wiki 出现 **Open user menu**，能看到测试账号显示名。已有账号不能代替首次安装录证。 |
+| 创建父、子页 | **Create page by path → New page path → Create page at this path**，在 **Markdown editor** 输入正文，用 **Save wiki page** 保存。分别使用未占用的父、子路径（例如 `/UiJudge` 与 `/UiJudge/Child`）；在各页核对标题、正文和层级。 |
+| 双窗实时协作 | 在子页点 **Open new window**。对两个窗口分别找到 **Edit wiki page**（按钮被覆盖时按焦点 Enter 也可激活）。在 A 的 **Markdown editor** 末尾输入唯一标记 A，不保存，在 B 读到；再从 B 输入不同标记 B，不保存，在 A 读到。最后才点 **Save wiki page**，重新打开核对。仅打开两个窗口或只核对已发布内容均不算实时。 |
+| 附件和评论 | 把测试文本文件 `acceptance.txt` 放入现场用户的 Downloads。在编辑页选 **Attachment options → Import from Downloads → Select acceptance.txt**，保存后确认出现该文件链接与 **Download attachment**；点 **Add a comment**，在 **Comment text** 输入独立标记，再点 **Post comment**。重开后核对文件与已发布评论。系统文件选择框仍可用于其他目录或文件类型。 |
+
+**实测边界（公开镜像 20261208-2）**：以上四项均由官方 `acdev inspect` 读取真实窗口、`acdev act` 按控件名操作通过，没有走应用 Actions、页面脚本或后台接口。公开客体内直接向 **Dopa 总管** 发出具名操作请求时，总管返回「没能完成这次请求：总管这一轮出错了，请再试一次。」不调用任何工具、仅请它回复测试短语，也返回同一错误。这能证明应用控件链路，不等于总管模型独立完成四项，**不能据此认定 +10 已获得**。下节及历史记录中的应用 Actions 自测不是这一项的替代证据。详见[本轮公开镜像实测](docs/judge-ui-20261209.md)。
 
 ## 总管能调用
 
