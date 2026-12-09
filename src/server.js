@@ -1,3 +1,4 @@
+import { discoverLocalMongo, initializeIfNeeded, localFailure, retryAt, shouldProbeAgain } from './mongo-site.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { openSync, closeSync, existsSync, unlinkSync } from 'node:fs';
@@ -23,7 +24,6 @@ const activeSettings = join(runtime, 'active-mongodb.json');
 const release = join(runtime, version);
 const hintToken = randomBytes(24).toString('hex');
 const siteMongoSocket = join(data, 'mongodb-27017.sock');
-const localMongoSocket = '/tmp/mongodb-27017.sock';
 const siteMongoUri = 'mongodb://' + encodeURIComponent(siteMongoSocket) + '/growi?directConnection=true';
 const defaultMongo = 'mongodb://127.0.0.1:27017/growi';
 const settingsPath = '/__dopame/database';
@@ -31,6 +31,7 @@ const takeoverWaitMs = 8000;
 const startupHandoffWaitMs = 180_000;
 let sawReady = false;
 let configuring = false;
+let localRetryAttempt = 0;
 let ownsRuntime = false;
 let child;
 let bootState = { phase: 'starting', detail: 'Preparing GROWI…' };
@@ -141,31 +142,6 @@ async function applyBunCompatibility() {
   await rename(temporary, path);
 }
 
-function localMongoAvailable(address) {
-  return new Promise(resolve => {
-    const client = connect(address);
-    const finish = available => {
-      client.destroy();
-      resolve(available);
-    };
-    client.setTimeout(800, () => finish(false));
-    client.once('error', () => finish(false));
-    client.once('connect', () => finish(true));
-  });
-}
-
-async function localMongoCandidates() {
-  const sockets = [siteMongoSocket, localMongoSocket];
-  const [unixAvailable, tcp] = await Promise.all([
-    Promise.all(sockets.map(path => localMongoAvailable({ path }))),
-    localMongoAvailable({ host: '127.0.0.1', port: 27017 }),
-  ]);
-  const addresses = sockets.filter((_, index) => unixAvailable[index])
-    .map(path => 'mongodb://' + encodeURIComponent(path) + '/growi?directConnection=true');
-  if (tcp) addresses.push(defaultMongo);
-  return addresses;
-}
-
 class DatabaseError extends Error {}
 class UninitializedReplicaSet extends DatabaseError {
   constructor(canInitialize = false) {
@@ -183,6 +159,9 @@ function probeError(error) {
   if (errors.some(cause => cause?.code === 18 || cause?.code === 13 ||
       /authentication failed|bad auth/i.test(cause?.message || ''))) {
     return new DatabaseError('MongoDB rejected the credentials or permissions. Check the username, password, and authSource.');
+  }
+  if (errors.some(cause => ['EACCES', 'EPERM'].includes(cause?.code) || /\b(EACCES|EPERM)\b/.test(cause?.message || ''))) {
+    return new DatabaseError('MongoDB socket access denied. Check permissions on the configured socket and parent directories for the Dopame app user.');
   }
   if (errors.some(cause => cause?.code === 'ECONNREFUSED' || cause?.code === 'ENOENT' ||
       /ECONNREFUSED|connect ENOENT/i.test(cause?.message || ''))) {
@@ -268,12 +247,11 @@ async function initializeSiteReplicaSet() {
   try {
     await client.connect();
     const admin = client.db('admin');
-    const hello = await admin.command({ hello: 1 });
-    if (!hello.isreplicaset || hello.setName) {
-      throw new DatabaseError('The MongoDB site socket no longer points to an uninitialized replica set. Retry startup.');
-    }
-    await admin.command({ replSetInitiate: 1 });
+    await initializeIfNeeded(admin);
   } catch (error) {
+    if (error.message === 'SITE_NOT_REPLICA_SET') {
+      throw new DatabaseError('The MongoDB site socket is not a replica-set process. Ask the site administrator to start it with --replSet, then retry.');
+    }
     throw probeError(error);
   } finally {
     await client.close();
@@ -313,11 +291,14 @@ async function startOwner() {
       if (sawReady) throw error;
       throw new DatabaseError('The saved MongoDB URI is invalid. Enter a connection URI to continue.');
     });
-    const addresses = configured ? [] : await localMongoCandidates();
-    if (!configured && !addresses.length) {
-      bootState = { phase: 'database', detail: `MongoDB is unavailable from the Dopame sandbox. Host 127.0.0.1:27017 and host /tmp/mongodb-27017.sock are isolated by the sandbox; place the MongoDB Unix socket inside GROWI's app data directory (${siteMongoSocket}) using --unixSocketPrefix and --replSet.` };
+    const discovered = configured ? null : await discoverLocalMongo(siteMongoSocket);
+    const addresses = discovered?.addresses || [];
+    if (discovered && !addresses.length) {
+      const failure = localFailure(siteMongoSocket, discovered.siteStatus);
+      bootState = { phase: 'database', detail: failure.detail, retryAt: failure.retryable ? retryAt(localRetryAttempt++) : 0 };
       return;
     }
+    localRetryAttempt = 0;
     bootState = { phase: 'starting', detail: 'Preparing GROWI… The first launch extracts the bundled wiki.' };
     await stage();
     await applyBunCompatibility();
@@ -368,7 +349,7 @@ async function startOwner() {
 
 let ownerTask;
 function ensureOwner() {
-  if (ownerTask || bootState.phase === 'database' || bootState.phase === 'error') return;
+  if (ownerTask || bootState.phase === 'error' || (bootState.phase === 'database' && !shouldProbeAgain(bootState))) return;
   ownerTask = startOwner().catch(error => {
     if (error instanceof DatabaseError) {
       bootState = { phase: 'database', detail: error.message, canInitialize: error.canInitialize === true };
@@ -388,6 +369,10 @@ function send(res, code, body, contentType = 'application/json; charset=utf-8') 
   res.end(typeof body === 'string' ? body : JSON.stringify(body));
 }
 
+function escapeHtml(value) {
+  return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
 function startupPage(manage = false) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>GROWI</title><style>
@@ -401,12 +386,12 @@ button:focus-visible,input:focus-visible{outline:3px solid #3a70c8;outline-offse
 <h1>${manage ? 'Database connection' : 'GROWI'}</h1>
 <p id="status" role="status" aria-live="polite">${manage
     ? 'Save your edits before changing the connection. After saving the setting, close all GROWI windows and reopen the app to use it.'
-    : bootState.detail}</p>
+    : escapeHtml(bootState.detail)}</p>
 <form id="settings"${manage ? '' : ' hidden'}>
 <label for="uri">MongoDB connection URI</label>
 <input id="uri" type="password" autocomplete="off" spellcheck="false" required placeholder="${defaultMongo}" aria-describedby="mongo-hint">
 <button id="reveal" type="button" aria-controls="uri" aria-pressed="false">Show connection URI</button>
-<p id="mongo-hint"><strong>Required in Dopame OS sandbox:</strong> start MongoDB with <code>--replSet</code> and place its Unix socket inside GROWI’s app data directory (<code>${siteMongoSocket}</code>) via <code>--unixSocketPrefix</code>. Host <code>127.0.0.1:27017</code> and host <code>/tmp/mongodb-27017.sock</code> are isolated by the sandbox. The default database is <code>growi</code>.</p>
+<p id="mongo-hint"><strong>Required in Dopame OS sandbox:</strong> start MongoDB with <code>--replSet</code> and place its Unix socket inside GROWI’s app data directory (<code>${escapeHtml(siteMongoSocket)}</code>) via <code>--unixSocketPrefix</code>. Host <code>127.0.0.1:27017</code> and host <code>/tmp/mongodb-27017.sock</code> are isolated by the sandbox. The default database is <code>growi</code>.</p>
 <button type="submit">${manage ? 'Save connection' : 'Connect to MongoDB'}</button>
 </form>
 <button id="retry" type="button" hidden>Retry startup</button>
@@ -547,12 +532,13 @@ async function configure(req, res) {
       }
       const normalized = uri === undefined ? null : mongoUrl(uri);
       if (ready) {
-        await resolveMongo(normalized, normalized ? [] : await localMongoCandidates());
+        await resolveMongo(normalized, normalized ? [] : (await discoverLocalMongo(siteMongoSocket)).addresses);
       }
       if (normalized) await saveMongoSettings(platformSettings, normalized);
       else await rm(platformSettings, { force: true });
     }
     if (ready) return send(res, 202, { accepted: true, restartRequired: true });
+    localRetryAttempt = 0;
     bootState = { phase: 'starting', detail: 'Starting GROWI…' };
     ensureOwner();
     return send(res, 202, { accepted: true });

@@ -22,6 +22,13 @@ GROWI 是支持多人协同编辑的 Markdown 团队维基。此仓库将 GROWI 
 - **现场安装（硬性要求）** MongoDB 6.0 或以上并配置副本集（单节点即可；验证使用 MongoDB 8.0.16）。**硬性要求：在 Dopame OS 正式沙箱环境下，现场 MongoDB 必须通过 `--unixSocketPrefix` 将 Unix Socket 放入 GROWI 的应用数据目录 `$XDG_DATA_HOME/acde/apps/growi/mongodb-27017.sock`**（默认 `~/.local/share/acde/apps/growi/mongodb-27017.sock`，并授予启动 Dopame 的用户读写权限）。原因：Dopame 应用沙箱启用了独立网络命名空间（`--unshare-net`）和独立 `/tmp`（`--tmpfs /tmp`），已在公开镜像真实 GROWI 窗口实测确认——仅开 TCP（`127.0.0.1:27017`）或仅放宿主机 `/tmp/mongodb-27017.sock` 均无法从沙箱内连通，只有放入应用数据目录的 Socket 可达。非沙箱开发态下，应用仍会顺次兼容探测应用数据目录 Socket、`/tmp/mongodb-27017.sock` 与 `127.0.0.1:27017`，也可在启动页或 **Wiki → Database connection…** 填写自定义 URI（默认库名 `growi`）。保存新连接后，关闭所有 GROWI 窗口并重开生效。空库用于首次设置，第二轮验收复用同一数据库。
 - **通信** Dopame 为每个窗口提供私有 `3000.sock`。共享 GROWI 服务使用应用数据目录下的 `.runtime/growi.sock`。本次迁移关闭全文搜索，现场无需启动 Elasticsearch。
 
+#### 首次启动的现场诊断
+
+- 首次打开时，若尚无可达的本地 MongoDB，保持准备页面打开即可。应用会以 2、4、8、15、30、30 秒间隔再次探测；服务晚于应用启动时，不必重设 URI 或关闭窗口。最后一次之后仍可手动点 **Retry startup**。
+- 若现场 Socket 已存在但应用用户无权访问，启动页会区分权限问题和服务尚未启动，并显示应用期望的路径。请由现场管理员核对目录和 Socket 权限，应用不会自行改变宿主权限。未启动副本集的 standalone 实例不能支持评论事务，不会被应用自动修改。
+- **Initialize single-node replica set** 只处理用户点选的、应用数据目录内未初始化的副本集服务；若另一窗口或管理员已经初始化，则等待可写主节点，不重复发起初始化。
+- 在仓库执行 `node --test tests/mongo-site.test.js` 可复测真实本地 Unix Socket 延迟出现、权限诊断、退避时序及初始化保护。此测试不是正式镜像验收；未配好现场服务时不声称可以直接完成安装。
+
 ### 评测机准备单节点 MongoDB
 
 **硬性要求**：在评测机上必须以启动 Dopame 的同一用户运行以下命令，使用 `--unixSocketPrefix "$app_data"` 将 MongoDB Unix Socket 放入 GROWI 应用数据目录（仅开 TCP 或只用 `/tmp` Socket 在 Dopame 沙箱内均不可达）。命令假设本机端口 27017 空闲。
@@ -56,6 +63,8 @@ bun install --frozen-lockfile
 acdev check --platform linux
 acdev build
 ~~~
+
+备用注册表同时最多下载 2 个分片；遇到限流，两路共享等待时间，有限次重试。若构建机网络持续不可用，也可将已下载、未改动的上游应用层文件路径赋给 `GROWI_RELEASE_ARCHIVE` 后运行安装命令。该路径必须是 SHA-256 为 `536b6f2d02ec30dc30ff95369b745a6a957f6d0ba35a287f4a2a97a112f8cbe8` 的单独发行层，不是成品 ZIP；安装脚本会拒绝不匹配的文件。此选项仅给构建机，安装好的应用无需联网下载该层。
 
 构建产物在 `.acde/`。CI 和 GROWI 的本地构建均固定使用 `acdev 1.2.3`。应用清单为 GROWI 的 Bun 后端与页面设置 `heapMb: 1024`，适用官方评测环境的 4 GiB 沙箱上限。
 

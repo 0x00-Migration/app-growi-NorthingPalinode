@@ -1,3 +1,4 @@
+import { withMirrorRetry } from './mirror-retry.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -77,13 +78,13 @@ async function downloadRanges(path, url, headers, name) {
   try {
     await file.truncate(layerSize);
     // Stream independent ranges in parallel only on the fallback registry.
-    const workers = Array.from({ length: 16 }, async () => {
+    const cooldown = { resumeAt: 0 };
+    const workers = Array.from({ length: 2 }, async () => {
       while (!abort.signal.aborted && position < layerSize) {
         const start = position;
         position += chunkSize;
         const end = Math.min(position, layerSize) - 1;
-        for (let attempt = 0; ; attempt++) {
-          try {
+        await withMirrorRetry(async () => {
             const response = requireResponse(await fetch(url, {
               headers: { ...headers, Range: 'bytes=' + start + '-' + end },
               signal: AbortSignal.any([abort.signal, AbortSignal.timeout(240_000)]),
@@ -98,12 +99,7 @@ async function downloadRanges(path, url, headers, name) {
             if (bytes.length !== end - start + 1) throw new Error(name + ' returned an incomplete layer range.');
             const result = await file.write(bytes, 0, bytes.length, start);
             if (result.bytesWritten !== bytes.length) throw new Error('Could not write the complete layer range.');
-            break;
-          } catch (error) {
-            if (abort.signal.aborted || attempt === 1 || error.retryable === false) throw error;
-            await delay(Math.min(30_000, Math.max(1500, error.retryAfter || 0)));
-          }
-        }
+        }, cooldown, { signal: abort.signal, sleep: ms => delay(ms, undefined, { signal: abort.signal }) });
       }
     });
     try {

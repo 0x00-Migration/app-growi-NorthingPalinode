@@ -44,6 +44,7 @@ jobs:
           test -x "$install_dir/libexec/acdev"
           echo "$install_dir/bin" >> "$GITHUB_PATH"
       - run: acdev --version
+      - run: node --test tests/*.test.js
       - run: bun install --frozen-lockfile
       - run: acdev check --platform linux
       - run: acdev build
