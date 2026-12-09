@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  ACDEV_VERSION: 1.2.3
+  ACDEV_VERSION: 1.2.3-ces.11
 
 jobs:
   check:
@@ -28,15 +28,15 @@ jobs:
           bun-version: 1.4.5
       - name: Install the pinned acdev release
         run: |
-          release="https://dl.0x00.community/agentcomputer/acdev/$ACDEV_VERSION"
+          release="https://dl.0x00.community/ces/acdev/ces-11"
           install_dir="$RUNNER_TEMP/acdev-$ACDEV_VERSION"
           archive_dir="$(mktemp -d "$RUNNER_TEMP/acdev-archives.XXXXXX")"
           cd "$archive_dir"
           curl --fail --silent --show-error --location --retry 3 "$release/acdev-$ACDEV_VERSION.tar.gz" --output acdev.tar.gz
           curl --fail --silent --show-error --location --retry 3 "$release/acdevrt-x86_64-unknown-linux-gnu.tar.zst" --output runtime.tar.zst
           sha256sum --check <<'SUMS'
-          113b023c52e14beabc30b454eb36089bdcb7a271da359e3c2fcf5061c17dd249  acdev.tar.gz
-          20b0490e03aba26afe5dd98297f0c5ccfa6d7d3e80cadd770e0647ae55812a88  runtime.tar.zst
+          083df1238ed6107170ddaadd102c6d372e04c234d4682e3715339f6373008442  acdev.tar.gz
+          262e66029f655554a75e802e8af835e9e4037a65016f23978fec7db7b60e15f5  runtime.tar.zst
           SUMS
           mkdir -p "$install_dir/libexec"
           tar -xzf acdev.tar.gz -C "$install_dir" --strip-components=1

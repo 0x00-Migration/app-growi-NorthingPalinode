@@ -79,7 +79,7 @@ GROWI 是支持多人协同编辑的 Markdown 团队维基。此仓库将 GROWI 
 
 ## 构建
 
-在 Linux x86_64 上准备 Bun 1.4.5、`acdev 1.2.3`、Git、GNU tar、xz、binutils（`ar`）和 util-linux。构建联网获取并校验固定的 GROWI 应用层及 Debian OpenSSL / `zlib1g` 包。Docker Hub 临时错误会重试，失败后改用 1ms 镜像，两个来源都校验同一个固定 SHA-256。Debian 主源不可用时改用归档。应用层及共享库归入后端包。
+在 Linux x86_64 上准备 Bun 1.4.5、`acdev 1.2.3-ces.11`、Git、GNU tar、xz、binutils（`ar`）和 util-linux。构建联网获取并校验固定的 GROWI 应用层及 Debian OpenSSL / `zlib1g` 包。Docker Hub 临时错误会重试，失败后改用 1ms 镜像，两个来源都校验同一个固定 SHA-256。Debian 主源不可用时改用归档。应用层及共享库归入后端包。
 
 ~~~sh
 git submodule update --init --recursive
@@ -90,7 +90,7 @@ acdev build
 
 备用注册表同时最多下载 2 个分片；遇到限流，两路共享等待时间，有限次重试。若构建机网络持续不可用，也可将已下载、未改动的上游应用层文件路径赋给 `GROWI_RELEASE_ARCHIVE` 后运行安装命令。该路径必须是 SHA-256 为 `536b6f2d02ec30dc30ff95369b745a6a957f6d0ba35a287f4a2a97a112f8cbe8` 的单独发行层，不是成品 ZIP；安装脚本会拒绝不匹配的文件。此选项仅给构建机，安装好的应用无需联网下载该层。
 
-构建产物在 `.acde/`。CI 和 GROWI 的本地构建均固定使用 `acdev 1.2.3`。应用清单为 GROWI 的 Bun 后端与页面设置 `heapMb: 1024`，适用官方评测环境的 4 GiB 沙箱上限。
+构建产物在 `.acde/`。CI 和 GROWI 的本地构建均固定使用 `acdev 1.2.3-ces.11`。应用清单为 GROWI 的 Bun 后端与页面设置 `heapMb: 1024`，适用官方评测环境的 4 GiB 沙箱上限。
 
 ## 与原项目的差异与已知问题
 
@@ -144,7 +144,7 @@ acdev build
 
 ### 动作与验收数据
 
-按表中顺序验证。先打开 GROWI 并登录，使用未占用的路径 `/action-acceptance`。开发机在项目根目录使用 `acdev 1.2.3` 启动 `acdev dev` 后，另开终端执行以下命令。
+按表中顺序验证。先打开 GROWI 并登录，使用未占用的路径 `/action-acceptance`。开发机在项目根目录使用 `acdev 1.2.3-ces.11` 启动 `acdev dev` 后，另开终端执行以下命令。
 
 | 动作 | 会覆盖已有修订 | 对应核心任务 | 测试数据与预期结果 |
 | --- | --- | --- | --- |
