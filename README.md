@@ -20,7 +20,7 @@ GROWI 是支持多人协同编辑的 Markdown 团队维基。此仓库将 GROWI 
 
 - **随包携带** GROWI v8.0.13 及其 Linux x86_64 应用依赖。随包附带固定 SHA-256 的 Debian OpenSSL 3.5.9 与 `zlib1g`（`libz.so.1`）共享库，供 Prisma 使用。[构建脚本](scripts/stage-release.mjs)从公开的 GROWI 容器注册表下载固定应用层并校验 SHA-256。安装和启动无需 Docker。
 - **现场安装（硬性要求）** MongoDB 6.0 或以上并配置副本集（单节点即可；验证使用 MongoDB 8.0.16）。**硬性要求：在 Dopame OS 正式沙箱环境下，现场 MongoDB 必须通过 `--unixSocketPrefix` 将 Unix Socket 放入 GROWI 的应用数据目录 `$XDG_DATA_HOME/acde/apps/growi/mongodb-27017.sock`**（默认 `~/.local/share/acde/apps/growi/mongodb-27017.sock`，并授予启动 Dopame 的用户读写权限）。原因：Dopame 应用沙箱启用了独立网络命名空间（`--unshare-net`）和独立 `/tmp`（`--tmpfs /tmp`），已在公开镜像真实 GROWI 窗口实测确认——仅开 TCP（`127.0.0.1:27017`）或仅放宿主机 `/tmp/mongodb-27017.sock` 均无法从沙箱内连通，只有放入应用数据目录的 Socket 可达。非沙箱开发态下，应用仍会顺次兼容探测应用数据目录 Socket、`/tmp/mongodb-27017.sock` 与 `127.0.0.1:27017`，也可在启动页或 **Wiki → Database connection…** 填写自定义 URI（默认库名 `growi`）。保存新连接后，关闭所有 GROWI 窗口并重开生效。空库用于首次设置，第二轮验收复用同一数据库。
-- **通信** Dopame 为每个窗口提供私有 `3000.sock`。共享 GROWI 服务使用应用数据目录下的 `.runtime/growi.sock`。本次迁移关闭全文搜索，现场无需启动 Elasticsearch。
+- **通信** Dopame 为每个窗口提供私有 `3000.sock`。共享 GROWI 服务使用应用数据目录下的 `.runtime/growi.sock`。本次迁移不要求 Elasticsearch；无外部索引时提供基于当前会话的本地路径与 Markdown 搜索。
 
 #### 首次启动的现场诊断
 
@@ -90,7 +90,7 @@ acdev build
 
 ## 与原项目的差异与已知问题
 
-- 本次迁移关闭 Elasticsearch 全文搜索和应用遥测。附件固定存入 MongoDB GridFS。
+- 默认不部署 Elasticsearch 索引服务，关闭应用遥测。附件固定存入 MongoDB GridFS。
 - Dopame 窗口通过页面树、Wiki 菜单和正文链接导航。多个窗口共享 GROWI 后端、MongoDB 数据和登录会话。
 - 首次启动需要解压较大的应用归档，请至少预留约 2 GiB 可用空间，另留出 MongoDB 数据与附件增长空间。关闭所有窗口后，重新打开时会启动后端。关闭当前拥有后端的窗口时，剩余窗口会接管服务，期间可能短暂等待。
 - 支持 Linux x86_64 及能运行 Bun 后端的 Dopame OS。acdev 2.0.7 拒绝这一版后端使用的 `node:child_process`。
@@ -126,6 +126,13 @@ acdev build
 | 附件和评论 | 把测试文本文件 `acceptance.txt` 放入现场用户的 Downloads。在编辑页选 **Attachment options → Import from Downloads → Select acceptance.txt**，保存后确认出现该文件链接与 **Download attachment**；点 **Add a comment**，在 **Comment text** 输入独立标记，再点 **Post comment**。重开后核对文件与已发布评论。系统文件选择框仍可用于其他目录或文件类型。 |
 
 **实测边界（公开镜像 20261208-2）**：以上四项均由官方 `acdev inspect` 读取真实窗口、`acdev act` 按控件名操作通过，没有走应用 Actions、页面脚本或后台接口。公开客体内直接向 **Dopa 总管** 发出具名操作请求时，总管返回「没能完成这次请求：总管这一轮出错了，请再试一次。」不调用任何工具、仅请它回复测试短语，也返回同一错误。这能证明应用控件链路，不等于总管模型独立完成四项，**不能据此认定 +10 已获得**。下节及历史记录中的应用 Actions 自测不是这一项的替代证据。详见[本轮公开镜像实测](docs/judge-ui-20261209.md)。
+
+### 搜索页面（无 Elasticsearch 的评测环境）
+
+1. 在 Wiki 工具栏**直接点击**具名按钮 **search**，在原生弹窗 **Search...** 输入 `Welcome` 并按 Enter。评测镜像的默认资料有首页 `/` 和 `/Sandbox` 两个正文命中，点 `/Sandbox` 应打开真正的 Wiki 页面。搜索没有的长随机串应显示 **No matching pages.**，而不是“未配置搜索服务”。
+2. 未配置 Elasticsearch 时，同一 GROWI `/_search?q=…` 结果页按当前账号对路径、Markdown 正文做**不区分大小写的字面子串**匹配。支持短语和 `prefix:/父路径 关键词`。候选来自上游的可见页面列表；每一项还要通过当前会话的单页读取接口核对后，才显示路径或摘要。无全局账号、MongoDB 直读、外发查询或共用索引。只要上游已配置搜索服务，就保留其原生结果（包括真实的服务故障提示）。
+3. 这是适用于小型 Wiki 的**有界搜索**，不等同 Elasticsearch 的相关性排序、分词、附件检索或高级过滤。每次最多扫描首页及 100 条候选、同时读取 3 页，最多显示 30 项。单响应上限 512 KiB，总读取预算 8 MiB，时限 30 秒；触限会标为部分结果或超时，不会宣称搜遍全站。大库可使用 `prefix:` 缩小范围。
+4. **权限复验**：由 A 建一个仅自己可见的页，正文放一个不出现在其他页的标记。A 能搜索到；切换普通成员 B，分别搜索该页的名称和标记，都不应显示路径或正文摘要。B 仍可搜索并打开有权访问的页。详见[公开镜像搜索实测](docs/search-native-20261209.md)。
 
 ## 总管能调用
 

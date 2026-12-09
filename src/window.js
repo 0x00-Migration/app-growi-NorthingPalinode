@@ -1,5 +1,6 @@
 import { open } from 'acde:open';
 import self from 'acde:window';
+import { updateLocalSearch } from './local-search.js';
 import { exposeFolderImport } from './folder-import.js';
 import { registerWikiActions } from './actions.js';
 import { exportMarkdown, importMarkdown } from './markdown.js';
@@ -162,6 +163,7 @@ const names = {
 };
 
 function nameControls() {
+  updateLocalSearch();
   for (const [selector, name] of Object.entries(names)) {
     for (const element of document.querySelectorAll(selector)) {
       if (!element.hasAttribute('aria-label')) element.setAttribute('aria-label', name);
@@ -211,6 +213,12 @@ function nameControls() {
 }
 
 function observeControls() {
+  // GROWI v8.0.13 paints an empty, fixed frosted-glass layer across the toolbar.
+  // It is decorative: keep its appearance but let pointer events reach the original buttons.
+  const style = document.createElement('style');
+  style.textContent = '[class*="ground-glass-bar"][class*="grw-min-height-sub-navigation"]:empty { pointer-events:none !important }';
+  document.head.append(style);
+  window.addEventListener('popstate', () => requestAnimationFrame(updateLocalSearch));
   nameControls();
   let framePending = false;
   new MutationObserver(records => {
