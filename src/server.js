@@ -1,4 +1,4 @@
-import { discoverLocalMongo, initializeIfNeeded, localFailure, retryAt, shouldProbeAgain } from './mongo-site.js';
+import { probeEndpoint } from './mongo-site.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { openSync, closeSync, existsSync, unlinkSync } from 'node:fs';
@@ -23,7 +23,9 @@ const platformSettings = join(data, 'mongodb.json');
 const activeSettings = join(runtime, 'active-mongodb.json');
 const release = join(runtime, version);
 const hintToken = randomBytes(24).toString('hex');
-const siteMongoSocket = join(data, 'mongodb-27017.sock');
+const embeddedMongoDir = join(data, 'bundled-mongodb');
+const embeddedMongoPort = 27018;
+const siteMongoSocket = join(embeddedMongoDir, 'mongodb-' + embeddedMongoPort + '.sock');
 const siteMongoUri = 'mongodb://' + encodeURIComponent(siteMongoSocket) + '/growi?directConnection=true';
 const defaultMongo = 'mongodb://127.0.0.1:27017/growi';
 const settingsPath = '/__dopame/database';
@@ -31,7 +33,8 @@ const takeoverWaitMs = 8000;
 const startupHandoffWaitMs = 180_000;
 let sawReady = false;
 let configuring = false;
-let localRetryAttempt = 0;
+let mongoChild;
+let stopping = false;
 let ownsRuntime = false;
 let child;
 let bootState = { phase: 'starting', detail: 'Preparing GROWI…' };
@@ -144,10 +147,7 @@ async function applyBunCompatibility() {
 
 class DatabaseError extends Error {}
 class UninitializedReplicaSet extends DatabaseError {
-  constructor(canInitialize = false) {
-    super('MongoDB is configured as a replica set but has not been initialized. Initialize it before starting GROWI.');
-    this.canInitialize = canInitialize;
-  }
+  constructor() { super('The configured MongoDB replica set is not initialized.'); }
 }
 
 function probeError(error) {
@@ -196,50 +196,69 @@ function singleMember(hello) {
   return hello.hosts?.length === 1 && !hello.passives?.length && !hello.arbiters?.length;
 }
 
-async function resolveMongo(configured, addresses, inspect = () => false) {
+async function resolveMongo(configured, inspect = () => false) {
   const mongoose = loadMongoose();
-  if (configured) {
-    try {
-      return { uri: configured, migrationComplete: await probeMongo(mongoose, configured, inspect) };
-    } catch (error) {
-      const direct = new URL(configured);
-      if (direct.protocol !== 'mongodb:' || direct.host.includes(',') ||
-          [...direct.searchParams.keys()].some(key => key.toLowerCase() === 'directconnection')) throw error;
-      direct.searchParams.set('directConnection', 'true');
-      const migrationComplete = await probeMongo(mongoose, direct.href, (hello, database) => {
-        if (!singleMember(hello)) throw error;
-        return inspect(hello, database);
-      });
-      return { uri: direct.href, migrationComplete };
-    }
+  try {
+    return { uri: configured, migrationComplete: await probeMongo(mongoose, configured, inspect) };
+  } catch (error) {
+    const direct = new URL(configured);
+    if (direct.protocol !== 'mongodb:' || direct.host.includes(',') ||
+        [...direct.searchParams.keys()].some(key => key.toLowerCase() === 'directconnection')) throw error;
+    direct.searchParams.set('directConnection', 'true');
+    const migrationComplete = await probeMongo(mongoose, direct.href, (hello, database) => {
+      if (!singleMember(hello)) throw error;
+      return inspect(hello, database);
+    });
+    return { uri: direct.href, migrationComplete };
   }
-  let failure;
-  for (const address of addresses) {
-    try {
-      const uri = new URL(address);
-      const direct = new URL(address);
-      direct.searchParams.set('directConnection', 'true');
-      const hello = await probeMongo(mongoose, direct.href, reply => reply);
-      uri.searchParams.set('replicaSet', hello.setName);
-      try {
-        return { uri: uri.href, migrationComplete: await probeMongo(mongoose, uri.href, inspect) };
-      } catch (error) {
-        if (uri.searchParams.get('directConnection') === 'true' || !singleMember(hello)) throw error;
-        direct.searchParams.set('replicaSet', hello.setName);
-        return { uri: direct.href, migrationComplete: await probeMongo(mongoose, direct.href, inspect) };
-      }
-    } catch (error) {
-      if (address === siteMongoUri && error instanceof UninitializedReplicaSet) {
-        failure ??= new UninitializedReplicaSet(true);
-      } else {
-        failure ??= error;
-      }
-    }
-  }
-  throw failure || new DatabaseError(`MongoDB is unavailable from the Dopame sandbox. Host 127.0.0.1:27017 and host /tmp/mongodb-27017.sock are isolated by the sandbox; place the MongoDB Unix socket inside GROWI's app data directory (${siteMongoSocket}) using --unixSocketPrefix and --replSet.`);
 }
 
-async function initializeSiteReplicaSet() {
+function mongoLibraries() {
+  return [join(assets, 'openssl'), existsSync('/run/current-system/sw/share/nix-ld/lib') ? '/run/current-system/sw/share/nix-ld/lib' : '', process.env.LD_LIBRARY_PATH].filter(Boolean).join(':');
+}
+
+async function stopBundledMongo() {
+  const running = mongoChild;
+  if (!running || running.exitCode !== null || running.signalCode !== null) return;
+  await new Promise(resolve => {
+    const timeout = setTimeout(() => running.kill('SIGKILL'), 12_000);
+    running.once('close', () => { clearTimeout(timeout); resolve(); });
+    running.kill('SIGTERM');
+  });
+}
+
+async function startBundledMongo() {
+  await mkdir(embeddedMongoDir, { recursive: true, mode: 0o700 });
+  const db = join(embeddedMongoDir, 'db');
+  await mkdir(db, { recursive: true, mode: 0o700 });
+  const executable = join(assets, 'mongodb/mongod');
+  let failed;
+  const processMongo = spawn(executable, [
+    '--dbpath', db, '--replSet', 'growi-local', '--bind_ip', '127.0.0.1',
+    '--port', String(embeddedMongoPort), '--unixSocketPrefix', embeddedMongoDir,
+    '--filePermissions', '0700', '--wiredTigerCacheSizeGB', '0.25',
+    '--logpath', join(embeddedMongoDir, 'mongod.log'), '--logappend',
+  ], { stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, LD_LIBRARY_PATH: mongoLibraries() } });
+  mongoChild = processMongo;
+  processMongo.once('error', err => { failed = err.message; });
+  processMongo.once('exit', (code, signal) => {
+    failed = String(signal || code);
+    if (!stopping && child) child.kill('SIGTERM');
+  });
+  processMongo.once('close', () => { if (mongoChild === processMongo) mongoChild = undefined; });
+  const deadline = Date.now() + 45_000;
+  while (!stopping && !failed && Date.now() < deadline) {
+    if (await probeEndpoint({ path: siteMongoSocket }) === 'OK' && !failed) {
+      await initializeBundledReplicaSet();
+      if (!failed && !stopping) return;
+      break;
+    }
+    await delay(200);
+  }
+  throw new Error('Bundled MongoDB did not start (' + (failed || 'timeout or shutdown') + '). See bundled-mongodb/mongod.log.');
+}
+
+async function initializeBundledReplicaSet() {
   const mongoose = loadMongoose();
   const client = new mongoose.mongo.MongoClient(siteMongoUri, {
     serverSelectionTimeoutMS: 3500, socketTimeoutMS: 5000,
@@ -247,11 +266,13 @@ async function initializeSiteReplicaSet() {
   try {
     await client.connect();
     const admin = client.db('admin');
-    await initializeIfNeeded(admin);
-  } catch (error) {
-    if (error.message === 'SITE_NOT_REPLICA_SET') {
-      throw new DatabaseError('The MongoDB site socket is not a replica-set process. Ask the site administrator to start it with --replSet, then retry.');
+    const hello = await admin.command({ hello: 1 });
+    if (!hello.setName && !hello.isreplicaset) throw new Error('Bundled MongoDB is not a replica set.');
+    if (hello.isreplicaset && !hello.setName) {
+      try { await admin.command({ replSetInitiate: { _id: 'growi-local', members: [{ _id: 0, host: 'localhost:' + embeddedMongoPort }] } }); }
+      catch (error) { if (error.code !== 23 && error.codeName !== 'AlreadyInitialized') throw error; }
     }
+  } catch (error) {
     throw probeError(error);
   } finally {
     await client.close();
@@ -291,24 +312,21 @@ async function startOwner() {
       if (sawReady) throw error;
       throw new DatabaseError('The saved MongoDB URI is invalid. Enter a connection URI to continue.');
     });
-    const discovered = configured ? null : await discoverLocalMongo(siteMongoSocket);
-    const addresses = discovered?.addresses || [];
-    if (discovered && !addresses.length) {
-      const failure = localFailure(siteMongoSocket, discovered.siteStatus);
-      bootState = { phase: 'database', detail: failure.detail, retryAt: failure.retryable ? retryAt(localRetryAttempt++) : 0 };
-      return;
-    }
-    localRetryAttempt = 0;
+    const useBundled = !configured || configured === siteMongoUri;
     bootState = { phase: 'starting', detail: 'Preparing GROWI… The first launch extracts the bundled wiki.' };
     await stage();
     await applyBunCompatibility();
     bootState = { phase: 'starting', detail: 'Checking the MongoDB connection…' };
     const app = join(release, 'apps/app');
-    const { uri, migrationComplete } = await resolveMongo(configured, addresses, sawReady ? migrationsApplied : undefined);
+    if (useBundled) {
+      bootState = { phase: 'starting', detail: 'Starting bundled MongoDB…' };
+      await startBundledMongo();
+    }
+    const { uri, migrationComplete } = await resolveMongo(useBundled ? siteMongoUri : configured, sawReady ? migrationsApplied : undefined);
 
     const env = {
       ...process.env,
-      LD_LIBRARY_PATH: [join(assets, 'openssl'), existsSync('/run/current-system/sw/share/nix-ld/lib') ? '/run/current-system/sw/share/nix-ld/lib' : '', process.env.LD_LIBRARY_PATH].filter(Boolean).join(':'),
+      LD_LIBRARY_PATH: mongoLibraries(),
       NODE_ENV: 'production',
       PORT: String(port),
       APP_SITE_URL: 'http://acde.local',
@@ -342,17 +360,20 @@ async function startOwner() {
       '--preload', 'dotenv-flow/config', 'dist/server/app.js',
     ], { cwd: app, env });
   } finally {
-    if (acquired) ownsRuntime = false;
+    if (acquired) {
+      await stopBundledMongo();
+      ownsRuntime = false;
+    }
     closeSync(lockFd);
   }
 }
 
 let ownerTask;
 function ensureOwner() {
-  if (ownerTask || bootState.phase === 'error' || (bootState.phase === 'database' && !shouldProbeAgain(bootState))) return;
+  if (stopping || ownerTask || bootState.phase === 'error' || bootState.phase === 'database') return;
   ownerTask = startOwner().catch(error => {
     if (error instanceof DatabaseError) {
-      bootState = { phase: 'database', detail: error.message, canInitialize: error.canInitialize === true };
+      bootState = { phase: 'database', detail: error.message };
       return;
     }
     console.error('GROWI startup: ' + error.message);
@@ -391,19 +412,17 @@ button:focus-visible,input:focus-visible{outline:3px solid #3a70c8;outline-offse
 <label for="uri">MongoDB connection URI</label>
 <input id="uri" type="password" autocomplete="off" spellcheck="false" required placeholder="${defaultMongo}" aria-describedby="mongo-hint">
 <button id="reveal" type="button" aria-controls="uri" aria-pressed="false">Show connection URI</button>
-<p id="mongo-hint"><strong>Required in Dopame OS sandbox:</strong> start MongoDB with <code>--replSet</code> and place its Unix socket inside GROWI’s app data directory (<code>${escapeHtml(siteMongoSocket)}</code>) via <code>--unixSocketPrefix</code>. Host <code>127.0.0.1:27017</code> and host <code>/tmp/mongodb-27017.sock</code> are isolated by the sandbox. The default database is <code>growi</code>.</p>
+<p id="mongo-hint">GROWI uses its own bundled MongoDB by default. An explicitly configured compatible database is optional. Switching databases does not migrate any existing data.</p>
 <button type="submit">${manage ? 'Save connection' : 'Connect to MongoDB'}</button>
 </form>
 <button id="retry" type="button" hidden>Retry startup</button>
-<button id="automatic" type="button" hidden>Use the local connection</button>
-<button id="initialize" type="button" hidden>Initialize single-node replica set</button>
+<button id="automatic" type="button" hidden>Use bundled MongoDB</button>
 ${manage ? '<p><a href="/">Return to GROWI</a></p>' : ''}
 </main><script>
 const status = document.getElementById('status');
 const settings = document.getElementById('settings');
 const retry = document.getElementById('retry');
 const automatic = document.getElementById('automatic');
-const initialize = document.getElementById('initialize');
 const reveal = document.getElementById('reveal');
 const input = document.getElementById('uri');
 const manage = ${manage};
@@ -437,7 +456,6 @@ async function refresh() {
     settings.hidden = state.phase !== 'database' || managedByEnvironment;
     retry.hidden = state.phase === 'starting';
     automatic.hidden = settings.hidden || !state.custom;
-    initialize.hidden = !state.canInitialize;
   } catch {
     status.textContent = 'Waiting for the Dopame backend…';
   } finally {
@@ -455,11 +473,11 @@ async function configure(event) {
     return;
   }
   const controls = settings.querySelectorAll('button, input');
-  for (const control of [...controls, retry, automatic, initialize]) control.disabled = true;
+  for (const control of [...controls, retry, automatic]) control.disabled = true;
   try {
     const response = await fetch('/__dopame/configure', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GROWI-Setup': '${hintToken}' },
-      body: JSON.stringify(event.target === settings ? { uri: input.value } : { automatic: event.target === automatic, initialize: event.target === initialize }),
+      body: JSON.stringify(event.target === settings ? { uri: input.value } : { automatic: event.target === automatic }),
     });
     const state = await response.json();
     if (!response.ok) {
@@ -475,20 +493,19 @@ async function configure(event) {
       status.textContent = 'Connection saved. Close all GROWI windows and reopen the app to apply it.';
       return;
     }
-    settings.hidden = retry.hidden = automatic.hidden = initialize.hidden = true;
+    settings.hidden = retry.hidden = automatic.hidden = true;
     status.textContent = 'Starting GROWI…';
   } catch {
     status.textContent = 'Unable to reach the Dopame backend.';
   } finally {
     busy = false;
-    for (const control of [...controls, retry, automatic, initialize]) control.disabled = false;
+    for (const control of [...controls, retry, automatic]) control.disabled = false;
   }
 }
 input.addEventListener('input', () => input.setCustomValidity(''));
 settings.addEventListener('submit', configure);
 retry.addEventListener('click', configure);
 automatic.addEventListener('click', configure);
-initialize.addEventListener('click', configure);
 if (!manage) refresh();
 else if (managedByEnvironment) {
   settings.hidden = true;
@@ -519,26 +536,19 @@ async function configure(req, res) {
       input += part;
       if (input.length > 6000) return send(res, 413, { error: 'The setting is too large.' });
     }
-    const { uri, automatic, initialize } = JSON.parse(input);
-    if (initialize === true) {
-      if (ready || !bootState.canInitialize || await readMongo()) {
-        return send(res, 409, { error: 'Only the detected uninitialized MongoDB at the GROWI site socket can be initialized here.' });
-      }
-      await initializeSiteReplicaSet();
-    }
+    const { uri, automatic } = JSON.parse(input);
     if (uri !== undefined || automatic === true) {
       if (process.env.GROWI_MONGO_URI) {
         return send(res, 409, { error: 'The GROWI_MONGO_URI environment variable controls the connection.' });
       }
       const normalized = uri === undefined ? null : mongoUrl(uri);
       if (ready) {
-        await resolveMongo(normalized, normalized ? [] : (await discoverLocalMongo(siteMongoSocket)).addresses);
+        if (normalized) await resolveMongo(normalized);
       }
       if (normalized) await saveMongoSettings(platformSettings, normalized);
       else await rm(platformSettings, { force: true });
     }
     if (ready) return send(res, 202, { accepted: true, restartRequired: true });
-    localRetryAttempt = 0;
     bootState = { phase: 'starting', detail: 'Starting GROWI…' };
     ensureOwner();
     return send(res, 202, { accepted: true });
@@ -764,7 +774,9 @@ server.on('upgrade', async (req, client, head) => {
 server.listen(port);
 ensureOwner();
 
-function stop() {
+async function stop() {
+  if (stopping) return;
+  stopping = true;
   if (ownsRuntime) {
     try {
       unlinkSync(socket);
@@ -774,14 +786,13 @@ function stop() {
   }
   if (child) {
     const running = child;
-    running.once('exit', () => process.exit(0));
-    running.kill('SIGTERM');
-    setTimeout(() => {
-      running.kill('SIGKILL');
-      process.exit(0);
-    }, 2000).unref();
-    return;
+    await new Promise(resolve => {
+      const timeout = setTimeout(() => running.kill('SIGKILL'), 2000);
+      running.once('close', () => { clearTimeout(timeout); resolve(); });
+      running.kill('SIGTERM');
+    });
   }
+  await stopBundledMongo();
   process.exit(0);
 }
 process.once('SIGINT', stop);

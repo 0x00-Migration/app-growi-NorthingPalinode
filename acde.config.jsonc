@@ -5,7 +5,7 @@
   "label": "GROWI",
   "icon": "accessories-dictionary",
   "entry": "/",
-  "framework": "none",
+  "framework": "script",
   "multiple": true,
   "heapMb": 1024,
   "requests": [
@@ -15,7 +15,6 @@
     1180,
     820
   ],
-  "public": "runtime-assets/web",
   "capabilities": {
     "fs": { "roots": ["downloads"] },
     "open": [
@@ -31,6 +30,7 @@
     "files": [
       "runtime-assets/growi-v8.0.13-linux-amd64.tar.gz",
       "runtime-assets/openssl",
+      "runtime-assets/mongodb",
       "src/unix-listen.cjs"
     ]
   },

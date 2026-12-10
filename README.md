@@ -12,83 +12,37 @@ GROWI 是支持多人协同编辑的 Markdown 团队维基。此仓库将 GROWI 
 - [应用配置](acde.config.jsonc)声明多窗口。[窗口适配层](src/window.js)增加 Wiki 菜单和页面里的 **Create page by path**、**Open new window** 按钮，从当前页面打开一个新的 Dopame 窗口。
 - [后端适配层](src/server.js)在应用数据目录里启动共享的上游 Express、Next.js 和 Yjs，并由随包目录提供 OpenSSL 3.5.9 与 `libz.so.1`（供 Prisma 引擎使用，不依赖宿主机额外库路径）。Dopame 的同源 HTTP 和 WebSocket 走各自的私有套接字，协同会话共用 GROWI 服务。
 - [Linux 监听适配](src/unix-listen.cjs)让 Bun 中的 GROWI 在 Unix 套接字上监听。后端适配层也处理运行时的垃圾回收和页面启动兼容性。
-- 启动时显示进度，探测现场 MongoDB 并运行上游数据库迁移。连接失败时，启动页会显示原因，并提供连接设置。页面、评论和 GridFS 附件保存在 MongoDB。
+- 启动时显示进度，启动随包 MongoDB，等待副本集成为可写主节点，再运行上游数据库迁移。连接失败时，启动页会显示原因，并提供连接设置。页面、评论和 GridFS 附件保存在 MongoDB。
 
 应用构建使用上游预编译发布层，Dopame 改动集中在上述适配文件及构建脚本，仓库因此没有应用级 `patches/` 目录。
 
 ## 服务
 
 - **随包携带** GROWI v8.0.13 及其 Linux x86_64 应用依赖。随包附带固定 SHA-256 的 Debian OpenSSL 3.5.9 与 `zlib1g`（`libz.so.1`）共享库，供 Prisma 使用。[构建脚本](scripts/stage-release.mjs)从公开的 GROWI 容器注册表下载固定应用层并校验 SHA-256。安装和启动无需 Docker。
-- **现场安装（硬性要求）** MongoDB 6.0 或以上并配置副本集（单节点即可；验证使用 MongoDB 8.0.16）。**硬性要求：在 Dopame OS 正式沙箱环境下，现场 MongoDB 必须通过 `--unixSocketPrefix` 将 Unix Socket 放入 GROWI 的应用数据目录 `$XDG_DATA_HOME/acde/apps/growi/mongodb-27017.sock`**（默认 `~/.local/share/acde/apps/growi/mongodb-27017.sock`，并授予启动 Dopame 的用户读写权限）。原因：Dopame 应用沙箱启用了独立网络命名空间（`--unshare-net`）和独立 `/tmp`（`--tmpfs /tmp`），已在公开镜像真实 GROWI 窗口实测确认——仅开 TCP（`127.0.0.1:27017`）或仅放宿主机 `/tmp/mongodb-27017.sock` 均无法从沙箱内连通，只有放入应用数据目录的 Socket 可达。非沙箱开发态下，应用仍会顺次兼容探测应用数据目录 Socket、`/tmp/mongodb-27017.sock` 与 `127.0.0.1:27017`，也可在启动页或 **Wiki → Database connection…** 填写自定义 URI（默认库名 `growi`）。保存新连接后，关闭所有 GROWI 窗口并重开生效。空库用于首次设置，第二轮验收复用同一数据库。
-- **通信** Dopame 为每个窗口提供私有 `3000.sock`。共享 GROWI 服务使用应用数据目录下的 `.runtime/growi.sock`。本次迁移不要求 Elasticsearch；无外部索引时提供基于当前会话的本地路径与 Markdown 搜索。
-
-#### 首次启动的现场诊断
-
-- 首次打开时，若尚无可达的本地 MongoDB，保持准备页面打开即可。应用会以 2、4、8、15、30、30 秒间隔再次探测；服务晚于应用启动时，不必重设 URI 或关闭窗口。最后一次之后仍可手动点 **Retry startup**。
-- 若现场 Socket 已存在但应用用户无权访问，启动页会区分权限问题和服务尚未启动，并显示应用期望的路径。请由现场管理员核对目录和 Socket 权限，应用不会自行改变宿主权限。未启动副本集的 standalone 实例不能支持评论事务，不会被应用自动修改。
-- **Initialize single-node replica set** 只处理用户点选的、应用数据目录内未初始化的副本集服务；若另一窗口或管理员已经初始化，则等待可写主节点，不重复发起初始化。
-- 在仓库执行 `node --test tests/mongo-site.test.js` 可复测真实本地 Unix Socket 延迟出现、权限诊断、退避时序及初始化保护。此测试不是正式镜像验收；未配好现场服务时不声称可以直接完成安装。
+- **随包携带 MongoDB Community 8.0.16**（Linux x86_64）。构建时从 [MongoDB 官方归档](https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2404-8.0.16.tgz) 下载并校验固定 SHA-256，只将 `mongod` 和许可证/署名复制进包。评测机无需安装 MongoDB、Docker、mongosh 或用户级 systemd 服务；安装后也不联网下载数据库。
+- **通信和持久化**：GROWI 后端作为普通应用进程启动私有单节点副本集，首次自动初始化，只有成为可写主节点后才执行迁移。MongoDB 的 TCP 端口只绑定应用沙箱的 loopback，GROWI 通过应用数据目录 `bundled-mongodb/mongodb-27018.sock` 的私有 Unix Socket 连接数据库。数据库存放在同目录的 `db/`，不属于安装包和临时目录。Dopame 窗口通过私有 `3000.sock` 和共享 GROWI 后端通信，不要求 Elasticsearch。
+- **已有外部数据库（可选）**：用 **Wiki → Database connection…** 显式设置旧库可达的副本集 URI；保存后关掉所有 GROWI 窗口再重开。换到内置库不会自动复制旧库数据，也不会删除旧库。启动失败时可检查应用日志和应用数据目录下的 `bundled-mongodb/mongod.log`，不要删除 `db/`。
 
 ### 本轮模拟验收：公开镜像 20261209-1
 
-从源码 `46f2153` 用 `acdev 1.2.3-ces.11` 重建并在新客机安装。两轮四项核心、彻底关机后重新启动、真实 Dopa 走界面、六项 Actions、四项新增功能及普通成员搜索隔离均已实测。此为参赛方模拟，不是官方授分。实测步骤、对照结果和限制见[复核记录](docs/judge-ces11-1209.md)。旧镜像上未配置可用模型的失败记录保留供对照。
-
-### 评测机准备单节点 MongoDB
-
-**先决定是否需要安装。** 项目 SH-036 把 MongoDB 列为现场依赖，GROWI 包不含 `mongod`，也不下载数据库。若现场已有可写副本集，向管理员取得**从应用可达**、授权访问 `growi` 库的 URI，在启动页或 **Wiki → Database connection…** 设置；不要初始化或覆盖已有数据库。只有需要从空的、单用户、隔离评测客机复现时，才执行以下步骤。公开镜像初装没有 MongoDB，单装 GROWI 会显示连接诊断，**不是免前置安装**。
-
-**准备清单**：Linux x86_64；以登录 Dopame 桌面的普通账号运行（公开镜像为 `tester`），不使用 root 启动数据库；同一账号需能写应用数据及数据库目录；默认路径下的 `27017` 与应用内的 MongoDB socket 未被占用。为应用展开及数据库、索引、附件预留至少数 GiB **持久磁盘**，不要放在 `/tmp` 或内存盘。以下示例使用默认 XDG 路径、Bash、systemd 用户服务和实测的 MongoDB Community 8.0.16。默认设置只适用于无其他用户/不可信进程的隔离评测机；**本地其他进程仍可连接 loopback**。共享机器由管理员使用已启用访问控制的现有服务和授权凭据，不照搬此样例，不关闭认证、不对外开放端口，不改 Dopame 沙箱。
-
-1. **取得数据服务，不需要 Docker 或 mongosh。** 在可联网的构建机或评测机取 [MongoDB 官方 Linux x86_64 Ubuntu 24.04 发行包](https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2404-8.0.16.tgz)，与[官方校验值](https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2404-8.0.16.tgz.sha256)比对。在只读/离线评测网络，可以从经校验的包中仅把 `bin/mongod` 交给现场管理员，不把它放进 GROWI 应用包。
-
-   ~~~sh
-   archive=mongodb-linux-x86_64-ubuntu2404-8.0.16.tgz
-   printf '%s  %s\n' 7d67c164da52d31ec144778b40ec9ab6bdaa0c250be020b44dacdcf91a7de3c0 "$archive" | sha256sum -c -
-   # 在新的空目录中执行。这里仅解出服务程序，不改主机库或系统软件包。
-   tar xzf "$archive" mongodb-linux-x86_64-ubuntu2404-8.0.16/bin/mongod
-   ~~~
-
-2. **现场显式配置一次，之后随桌面账号登录启动。** 把上述程序放为评测账号的 `~/Downloads/mongod-8.0.16`。从该账号的已登录桌面终端，在本仓库根目录运行下列命令。离线时只需把 [准备脚本](scripts/judge-site-mongo.sh) 和 [示例服务文件](scripts/growi-judge-site-mongo.service) 放在同一目录，再执行脚本即可。无需 sudo。脚本会拒绝错误的文件 SHA、已被占用的端口/socket、不相关的既有数据库目录/服务及非默认 XDG 环境，**不会代替系统修改权限、重配现有实例或初始化副本集**。
-
-   ~~~sh
-   bash scripts/judge-site-mongo.sh --isolated-guest "$HOME/Downloads/mongod-8.0.16"
-   systemctl --user is-enabled growi-judge-site-mongo.service   # enabled
-   systemctl --user is-active growi-judge-site-mongo.service    # active
-   stat -c '%U %a %F %n' "$HOME/.local/share/acde/apps/growi/mongodb-27017.sock"
-   ~~~
-
-   正常结果为桌面账号（如 `tester`）拥有的 **0700 Unix socket**。示例以普通用户前台运行 `mongod`，由用户级 systemd 管理；监听 `127.0.0.1:27017`，参数 `--replSet rs0 --unixSocketPrefix %h/.local/share/acde/apps/growi --filePermissions 0700`；库文件放在 `~/.local/state/growi-judge-mongo/db`。非默认 XDG 路径需由现场管理员同时对齐应用数据目录、服务 socket 前缀和持久数据库目录，不能只改其中之一。
-
-3. **从可连到可写。** 打开 GROWI。若服务晚于应用才启动，等待自动重试或点 **Retry startup**。仅对专用空副本集，点击 **Initialize single-node replica set** 一次。已有可写主节点时不应出现该按钮。等待数据库迁移完成，显示 **Create an initial account**（首次）或已安装的 Wiki。不要把 `active` 或“socket 存在”当成副本集可写。现场若已安装 `mongosh`，单用户隔离示例也可在客机终端只读确认：`mongosh --quiet 'mongodb://127.0.0.1:27017/admin?directConnection=true' --eval 'const h=db.hello(); printjson({set:h.setName,writable:h.isWritablePrimary})'`，预期 `set: "rs0"`、`writable: true`。已有受控实例请使用管理员批准的身份，不要将凭据上传到 README、证据或总管聊天。后端会验证主节点才执行迁移；实际保存并读回页面和评论，是应用侧的检查。
-
-4. **关窗和整机重启。** 不删除或重建 `db`，也不再次运行初始化。重启 VM 并登录**同一**桌面账号，重新做步骤 2 的只读检查，再打开 GROWI。刚登录时 systemd 可能已显示 active，但 socket 仍在创建；请等待 socket 出现及可写 primary 就绪，不要重复初始化。原账号、父子页、主题、附件和评论应仍在。示例服务随该用户会话启动，不承诺登录前已运行。要暂停复验可 `systemctl --user stop growi-judge-site-mongo.service`；若不再希望自动启动，`systemctl --user disable --now growi-judge-site-mongo.service`，均不会删除数据。
-
-| 现象 | 检查与处理 |
-| --- | --- |
-| 没有本地 MongoDB / access denied | 对照启动页的**完整** socket 路径，检查 `stat`、目录所有者和普通账号。应用网络隔离，宿主 `localhost` 和宿主 `/tmp` 都不是该应用的连接入口。不要 chmod 777 或关闭沙箱。 |
-| standalone、无主节点、账号被拒绝 | 确认是副本集且已选出可写 PRIMARY；对已有库核对 URI、TLS、认证库和授权。不要向无关实例发 `rs.initiate()`。 |
-| 服务启动失败 / 重启后仍等待 | `systemctl --user status growi-judge-site-mongo.service`、`journalctl --user -u growi-judge-site-mongo.service -b --no-pager -n 40`、`df -h "$HOME"`。先查端口冲突、磁盘空间或二进制/库不匹配；不要删用户原库。 |
-
+从源码 `46f2153` 用 `acdev 1.2.3-ces.11` 重建并在新客机安装。两轮四项核心、彻底关机后重新启动、真实 Dopa 走界面、六项 Actions、四项新增功能及普通成员搜索隔离均已实测。此为参赛方模拟，不是官方授分。实测步骤、对照结果和限制见[复核记录](docs/judge-ces11-1209.md)。旧镜像上未配置可用模型的失败记录保留供对照。该历史记录使用现场 MongoDB，不是随包版的复测记录。
 
 ## 安装与首次使用
 
-1. **先确认现场数据库。** 按[评测机准备单节点 MongoDB](#评测机准备单节点-mongodb)校验可达 socket 与副本集主节点，或设置管理员提供的合法 URI。
-2. 使用赛事重建的 Linux x86_64 安装包。自测时也可使用同一提交的 Actions 构建产物。包内有 `package.json`、`web/` 和 `backend/`。
-3. 需要手动放置包时，用文件管理器解压并显示隐藏目录，将包目录命名为 `growi`，放入主目录下的 `.local/share/acde/packages/`。最终路径为 `~/.local/share/acde/packages/growi/package.json`。已由评测环境安装的包可以直接打开。
-4. 在 Dopame 的「应用」列表打开 **GROWI**。首次启动会展开内置运行文件并迁移数据库。现场 MongoDB 可用时，空库会进入 **Create an initial account**。在安装页填写用户 ID、名称、邮箱与密码。
+1. 使用赛事重建的 Linux x86_64 安装包。自测时也可使用同一提交的 Actions 构建产物。包内有 `package.json`、`web/` 和 `backend/`。
+2. 需要手动放置包时，用文件管理器解压并显示隐藏目录，将包目录命名为 `growi`，放入主目录下的 `.local/share/acde/packages/`。最终路径为 `~/.local/share/acde/packages/growi/package.json`。已由评测环境安装的包可以直接打开。
+3. 在 Dopame 的「应用」列表打开 **GROWI**。首次启动会展开内置运行文件并迁移数据库。内置 MongoDB 就绪后，空库进入 **Create an initial account**。在安装页填写用户 ID、名称、邮箱与密码。
 
 ## 构建
 
-在 Linux x86_64 上准备 Bun 1.4.5、`acdev 1.2.3-ces.11`、Git、GNU tar、xz、binutils（`ar`）和 util-linux。构建联网获取并校验固定的 GROWI 应用层及 Debian OpenSSL / `zlib1g` 包。Docker Hub 临时错误会重试，失败后改用 1ms 镜像，两个来源都校验同一个固定 SHA-256。Debian 主源不可用时改用归档。应用层及共享库归入后端包。
+在 Linux x86_64 上准备 Bun 1.4.5、`acdev 1.2.3-ces.11`、Git、GNU tar、xz、binutils（`ar`）和 util-linux。`acdev build` 会调用项目构建脚本，联网获取并校验固定的 GROWI 应用层、MongoDB 发行包及 Debian OpenSSL / `zlib1g` 包。构建机需要访问这些下载源；评测机只安装成品包，不需要访问它们。Docker Hub 临时错误会重试，失败后改用 1ms 镜像，两个来源都校验同一个固定 SHA-256。Debian 主源不可用时改用归档。应用层及共享库归入后端包。
 
 ~~~sh
-git submodule update --init --recursive
-bun install --frozen-lockfile
-acdev check --platform linux
 acdev build
+acdev check --platform linux
 ~~~
 
-备用注册表同时最多下载 2 个分片；遇到限流，两路共享等待时间，有限次重试。若构建机网络持续不可用，也可将已下载、未改动的上游应用层文件路径赋给 `GROWI_RELEASE_ARCHIVE` 后运行安装命令。该路径必须是 SHA-256 为 `536b6f2d02ec30dc30ff95369b745a6a957f6d0ba35a287f4a2a97a112f8cbe8` 的单独发行层，不是成品 ZIP；安装脚本会拒绝不匹配的文件。此选项仅给构建机，安装好的应用无需联网下载该层。
+备用注册表同时最多下载 2 个分片；遇到限流，两路共享等待时间，有限次重试。若构建机网络持续不可用，也可将已下载、未改动的上游应用层文件路径赋给 `GROWI_RELEASE_ARCHIVE` 后运行构建命令。该路径必须是 SHA-256 为 `536b6f2d02ec30dc30ff95369b745a6a957f6d0ba35a287f4a2a97a112f8cbe8` 的单独发行层，不是成品 ZIP；安装脚本会拒绝不匹配的文件。此选项仅给构建机，安装好的应用无需联网下载该层。
 
 构建产物在 `.acde/`。CI 和 GROWI 的本地构建均固定使用 `acdev 1.2.3-ces.11`。应用清单为 GROWI 的 Bun 后端与页面设置 `heapMb: 1024`，适用官方评测环境的 4 GiB 沙箱上限。
 
@@ -101,7 +55,7 @@ acdev build
 
 ## 核心功能怎么验
 
-1. **首次设置管理员。** 按上文硬性要求在 GROWI 应用数据目录放置空 MongoDB 副本集 Socket 并打开 GROWI。副本集已初始化时直接进入安装页；若副本集尚未初始化，可在启动页点击 **Initialize single-node replica set** 完成单节点初始化并自动进入安装页。使用其他地址时可从启动页或 **Wiki → Database connection…** 填写 URI。在 GROWI 安装页填写用户 ID、名称、邮箱和密码。创建后进入 Wiki，退出后能用同一凭据登录。
+1. **首次设置管理员。** 在没有 MongoDB 的干净 Dopame OS 上只安装本应用并打开。不提前安装依赖、不填数据库 URI、不手动初始化副本集。等待出现 **Create an initial account**，在 GROWI 安装页填写用户 ID、名称、邮箱和密码。创建后进入 Wiki，退出后能用同一凭据登录。关窗和整机重启后应保留此前的数据，并且不会再次要求创建管理员。
 2. **创建父页面与子页面。** 在页面中点 **Create page by path**，也可用原生菜单 **Wiki → Create page by path**，填写 `/acceptance` 并选择 **Create page at this path**。输入正文后选择 **Save wiki page**。重复操作创建 `/acceptance/child`。分别保存有区分度的正文，从页面树展开 `/acceptance`，确认可以打开两页并读回正文。
 3. **双窗协同。** 打开 `/acceptance/child`，点击 **Open new window** 或 **Wiki → Open another GROWI window** 打开第二窗。在两个窗口分别点击 **Edit wiki page**，在第一窗输入一段唯一文本。第二窗应在刷新或保存前收到文本。
 4. **上传附件并评论。** 在子页编辑器上传 `acceptance.txt` 并保存。下载页面里的附件，比对文件内容。在同一子页发表评论并重新打开，核对附件和评论都可查回。

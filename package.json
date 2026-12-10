@@ -4,9 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "acdev dev",
-    "build": "acdev build",
-    "check": "acdev check",
-    "postinstall": "bun scripts/stage-release.mjs"
+    "build": "bun scripts/stage-release.mjs",
+    "check": "acdev check"
   },
   "devDependencies": {
     "@acde/api": "file:./.acde-sdk"

@@ -150,3 +150,13 @@ notice is included as `openssl/copyright`. The Apache 2.0 license is included
 as [OPENSSL-LICENSE](OPENSSL-LICENSE). Upstream source is available from
 [OpenSSL](https://github.com/openssl/openssl/tree/openssl-3.5.9) and the package
 source from [Debian](https://tracker.debian.org/pkg/openssl).
+
+## MongoDB Community 8.0.16
+
+The bundled MongoDB server is the unmodified x86_64 program from the
+[official 8.0.16 Linux archive](https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2404-8.0.16.tgz).
+The original SSPLv1 license, MPL-2 text and third-party notices accompany
+the executable in `backend/runtime-assets/mongodb/`. The matching upstream
+[source tree and build scripts](https://github.com/mongodb/mongo/tree/r8.0.16)
+are published under the `r8.0.16` tag. Preserve the license and matching
+corresponding-source availability if redistributing a built package.
