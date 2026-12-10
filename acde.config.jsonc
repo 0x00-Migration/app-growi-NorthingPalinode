@@ -30,7 +30,6 @@
     "files": [
       "runtime-assets/growi-v8.0.13-linux-amd64.tar.gz",
       "runtime-assets/openssl",
-      "runtime-assets/mongodb",
       "src/unix-listen.cjs"
     ]
   },

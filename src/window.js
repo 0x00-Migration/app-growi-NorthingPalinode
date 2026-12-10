@@ -45,7 +45,17 @@ function openAnotherWindow() {
   return openWiki().catch(() => showStatus('Could not open another GROWI window.'));
 }
 
+function visiblePagePathInput() {
+  return [...document.querySelectorAll('[data-testid="row-create-page-under-below"] input[type="text"]')]
+    .find(input => input.isConnected && input.getClientRects().length &&
+      !input.closest('[aria-hidden="true"], [inert]') && getComputedStyle(input).visibility !== 'hidden');
+}
+
 async function openPageCreation() {
+  // Returning from search can leave a live create dialog in front of the toolbar.
+  // Reuse it rather than toggling a second menu underneath its backdrop.
+  const existing = visiblePagePathInput();
+  if (existing) { existing.focus(); return; }
   const toggle = document.querySelector('[data-testid="grw-page-create-button-dropend-toggle"]');
   if (toggle && toggle.getClientRects().length) {
     if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
@@ -53,9 +63,14 @@ async function openPageCreation() {
     for (let attempt = 0; attempt < 20; attempt++) {
       const createByPath = [...document.querySelectorAll(selector)]
         .find(item => pageCreationLabels.has(item.textContent.trim()));
-      if (createByPath) {
+      if (createByPath && createByPath.getClientRects().length) {
         createByPath.click();
-        return;
+        for (let frame = 0; frame < 60; frame++) {
+          const input = visiblePagePathInput();
+          if (input) { input.focus(); return; }
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        break;
       }
       await new Promise(resolve => setTimeout(resolve, 50));
     }
@@ -205,6 +220,11 @@ function nameControls() {
       controls.append(button);
     }
   }
+  // A covered background button must not be offered as a second target in the
+  // accessibility tree. The active modal still contains its own path controls.
+  const dialogOpen = [...document.querySelectorAll('[role="dialog"],dialog[open]')]
+    .some(el => el.getClientRects().length && !el.closest('[aria-hidden="true"]') && getComputedStyle(el).visibility !== 'hidden');
+  if (controls.inert !== dialogOpen) controls.inert = dialogOpen;
   if (wikiBody) {
     if (controls.nextElementSibling !== wikiBody) wikiBody.before(controls);
   } else if (controls.previousElementSibling !== modes) {
@@ -230,7 +250,7 @@ function observeControls() {
       framePending = false;
       nameControls();
     });
-  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable'] });
+  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable', 'aria-hidden', 'open', 'class'] });
 }
 
 // Keep the request listener early, but wait for page load before modifying the wiki DOM.

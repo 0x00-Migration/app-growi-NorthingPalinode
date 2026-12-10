@@ -264,42 +264,6 @@ try {
   await rm(zlibExtraction, { force: true, recursive: true });
 }
 
-const mongoRelease = 'mongodb-linux-x86_64-ubuntu2404-8.0.16';
-const mongoArchive = join(root, 'node_modules', mongoRelease + '.tgz');
-const mongoSha = '7d67c164da52d31ec144778b40ec9ab6bdaa0c250be020b44dacdcf91a7de3c0';
-const mongoBinarySha = '9d0df757157556b510342552c36c0ca470ee540b1b5eb1b37d938ebac15105b7';
-const mongoDir = join(assets, 'mongodb');
-if (!await matches(mongoArchive, mongoSha)) {
-  const temporary = mongoArchive + '.' + process.pid;
-  try {
-    await retryDownload(temporary, async () => {
-      const response = requireResponse(await fetch('https://fastdl.mongodb.org/linux/' + mongoRelease + '.tgz', {
-        signal: AbortSignal.timeout(300_000),
-      }), 'MongoDB official distribution');
-      await pipeline(Readable.fromWeb(response.body), createWriteStream(temporary, { flags: 'wx' }));
-    });
-    if (!await matches(temporary, mongoSha)) throw new Error('MongoDB archive failed SHA-256 verification.');
-    await rename(temporary, mongoArchive);
-  } finally {
-    await rm(temporary, { force: true });
-  }
-}
-const mongoStage = await mkdtemp(join(assets, 'mongo-stage-'));
-try {
-  const files = ['bin/mongod', 'LICENSE-Community.txt', 'MPL-2', 'THIRD-PARTY-NOTICES'];
-  const unpack = spawnSync('tar', [
-    '-xzf', mongoArchive, '-C', mongoStage, '--strip-components=1',
-    ...files.map(file => mongoRelease + '/' + file),
-  ], { stdio: 'inherit' });
-  if (unpack.status !== 0 || !await matches(join(mongoStage, 'bin/mongod'), mongoBinarySha)) {
-    throw unpack.error || new Error('The MongoDB server or its license notices could not be verified.');
-  }
-  await mkdir(mongoDir, { recursive: true });
-  for (const file of files) await rename(join(mongoStage, file), join(mongoDir, file.split('/').pop()));
-} finally {
-  await rm(mongoStage, { recursive: true, force: true });
-}
-
 const publicDir = join(root, 'dist');
 await mkdir(publicDir, { recursive: true });
 await copyFile(join(root, 'src', 'window.js'), join(publicDir, 'dopame-window.js'));
