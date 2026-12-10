@@ -62,8 +62,8 @@ async function openPageCreation() {
     const selector = '[data-testid="grw-page-create-button-dropend-menu"] button.dropdown-item';
     for (let attempt = 0; attempt < 20; attempt++) {
       const createByPath = [...document.querySelectorAll(selector)]
-        .find(item => pageCreationLabels.has(item.textContent.trim()));
-      if (createByPath && createByPath.getClientRects().length) {
+        .find(item => item.getClientRects().length && pageCreationLabels.has(item.textContent.trim()));
+      if (createByPath) {
         createByPath.click();
         for (let frame = 0; frame < 60; frame++) {
           const input = visiblePagePathInput();
